@@ -204,6 +204,21 @@ class reset_ee_pose_uniform(ManagerTermBase):
         anchor_offset: Offset | None = None,
         ik_iterations: int = 10,
     ) -> None:
+        env_ids = self._seed_arm(env, env_ids)
+        samples = math_utils.sample_uniform(self.ranges[:, 0], self.ranges[:, 1], (len(env_ids), 6), device=env.device)
+        # Position anchor: robot base, or another asset's offset (e.g. rod grasp point).
+        if self.anchor_asset is None:
+            anchor_pos = wp.to_torch(self.robot.data.root_link_pos_w)[env_ids]
+        elif self.anchor_offset is not None:
+            anchor_pos = self.anchor_offset.apply(self.anchor_asset)[0][env_ids]
+        else:
+            anchor_pos = wp.to_torch(self.anchor_asset.data.root_pos_w)[env_ids]
+        pos_w = anchor_pos + samples[:, 0:3]
+        quat_w = math_utils.quat_from_euler_xyz(samples[:, 3], samples[:, 4], samples[:, 5])
+        self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
+
+    def _seed_arm(self, env: ManagerBasedEnv, env_ids: torch.Tensor | slice) -> torch.Tensor:
+        """Put the arm at its nominal joints and return the environment ids as a tensor."""
         if isinstance(env_ids, slice):
             env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
         if self.solver is None:
@@ -215,21 +230,13 @@ class reset_ee_pose_uniform(ManagerTermBase):
         self.robot.write_joint_velocity_to_sim(
             velocity=torch.zeros_like(nominal), joint_ids=self.joint_ids, env_ids=env_ids
         )
+        return env_ids
 
-        samples = math_utils.sample_uniform(self.ranges[:, 0], self.ranges[:, 1], (len(env_ids), 6), device=env.device)
+    def _solve_ik(self, env_ids: torch.Tensor, pos_w: torch.Tensor, quat_w: torch.Tensor, ik_iterations: int) -> None:
+        """Iterate the arm joints toward a world-frame end-effector pose."""
         # Robot base frame -- used to convert the world target into base frame for IK.
         root_pos = wp.to_torch(self.robot.data.root_link_pos_w)[env_ids]
         root_quat = wp.to_torch(self.robot.data.root_link_quat_w)[env_ids]
-        # Position anchor: robot base, or another asset's offset (e.g. rod grasp point).
-        if self.anchor_asset is None:
-            anchor_pos = root_pos
-        elif self.anchor_offset is not None:
-            anchor_pos = self.anchor_offset.apply(self.anchor_asset)[0][env_ids]
-        else:
-            anchor_pos = wp.to_torch(self.anchor_asset.data.root_pos_w)[env_ids]
-        pos_w = anchor_pos + samples[:, 0:3]
-        quat_w = math_utils.quat_from_euler_xyz(samples[:, 3], samples[:, 4], samples[:, 5])
-
         pos_b, quat_b = self.solver._compute_frame_pose()
         pos_b[env_ids], quat_b[env_ids] = math_utils.subtract_frame_transforms(root_pos, root_quat, pos_w, quat_w)
         self.solver.process_actions(torch.cat([pos_b, quat_b], dim=1))
@@ -247,6 +254,44 @@ class reset_ee_pose_uniform(ManagerTermBase):
             )
         # Refresh the jacobian view for the next solve.
         self.solver._compute_frame_jacobian()
+
+
+class reset_ee_pose_on_held_grasp(reset_ee_pose_uniform):
+    """Use IK to put the end effector on the held asset's grasp frame, squared up to its faces.
+
+    The inverse of :func:`reset_held_asset_in_gripper`: the asset stays where it is and the hand moves to it.
+    pose_range optionally jitters the target in the grasp frame.
+    """
+
+    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
+        if cfg.params.get("pose_range") is None:  # the manager fills unset arguments with their None default
+            cfg.params["pose_range"] = {}
+        super().__init__(cfg, env)
+        self.held = env.scene[cfg.params["held_asset_cfg"].name]
+
+    def __call__(
+        self,
+        env: ManagerBasedEnv,
+        env_ids: torch.Tensor,
+        robot_ik_cfg: SceneEntityCfg,
+        held_asset_cfg: SceneEntityCfg,
+        held_asset_graspable_offset: Offset,
+        gripper_grasp_offset: Offset,
+        pose_range: dict[str, tuple[float, float]] | None = None,
+        ik_iterations: int = 10,
+    ) -> None:
+        env_ids = self._seed_arm(env, env_ids)
+        n = len(env_ids)
+        grasp_pos, grasp_quat = held_asset_graspable_offset.apply(self.held)
+        grasp_pos, grasp_quat = grasp_pos[env_ids], grasp_quat[env_ids]
+        samples = math_utils.sample_uniform(self.ranges[:, 0], self.ranges[:, 1], (n, 6), device=env.device)
+        pos_w = grasp_pos + math_utils.quat_apply(grasp_quat, samples[:, 0:3])
+        grasp_quat = math_utils.quat_mul(
+            grasp_quat, math_utils.quat_from_euler_xyz(samples[:, 3], samples[:, 4], samples[:, 5])
+        )
+        hand_to_grasp = gripper_grasp_offset.quat_t(env.device).expand(n, -1)
+        quat_w = math_utils.quat_mul(grasp_quat, math_utils.quat_inv(hand_to_grasp))
+        self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
 
 
 def grasp_held_asset(

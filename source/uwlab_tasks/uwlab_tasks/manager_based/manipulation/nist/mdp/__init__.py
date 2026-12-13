@@ -12,6 +12,7 @@ from .events import (  # noqa: F401
     randomize_arm_from_sysid,
     randomize_rel_cartesian_osc_gains,
     reset_accumulator,
+    reset_ee_pose_on_held_grasp,
     reset_ee_pose_uniform,
     reset_held_asset_in_gripper,
     reset_held_asset_on_fixed_asset,
