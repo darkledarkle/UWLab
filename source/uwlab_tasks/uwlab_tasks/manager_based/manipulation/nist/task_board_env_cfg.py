@@ -42,6 +42,7 @@ def make_task_board_reset_positioning(
     assembly_fraction_range: tuple[float, float],
     held_geom: ObjectGeometryCfg,
     hover_anchor_offset: Offset,
+    grasp_theta_range: tuple[float, float] | None = None,
 ) -> EventTerm:
     """Create the standard three-family reset accumulator for one task.
 
@@ -50,6 +51,7 @@ def make_task_board_reset_positioning(
         assembly_fraction_range: Profile fraction range sampled at reset.
         held_geom: Held-object assembly and grasp geometry.
         hover_anchor_offset: Board-frame anchor for start-grasped resets.
+        grasp_theta_range: Robotiq driver-angle range [rad] every family starts at; None keeps the random aperture.
 
     Returns:
         Collision-checked, balanced reset accumulator event.
@@ -65,6 +67,7 @@ def make_task_board_reset_positioning(
             "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
             "held_symmetry_id": held_geom.symmetry_id,
             "grasped_theta_range": held_geom.grasped_theta_range() if held_geom.grasp_start_at_touch else None,
+            "grasp_theta_range": grasp_theta_range,
             "rod_air_range": ROD_AIR_RANGE,
             "grasp_pose_range": GRASP_POSE_RANGE,
             "grasped_hover_pose_range": GRASPED_HOVER_POSE_RANGE,

@@ -105,6 +105,7 @@ def make_reset_positioning(
     held_symmetry_id: str = "nist_rod",
     fixed_asset_cfg: SceneEntityCfg | None = None,
     grasped_theta_range: tuple[float, float] | None = None,
+    grasp_theta_range: tuple[float, float] | None = None,
 ) -> EventTerm:
     """Mix in-air, assembled and grasped reset strategies with equal probability.
 
@@ -145,6 +146,9 @@ def make_reset_positioning(
             "gripper_coupling": UR7E_GRIPPER_COUPLING,
         },
     )
+    # Every family starts at this driver-angle range instead of a uniformly random aperture.
+    if grasp_theta_range is not None:
+        grasp_close.params["theta_range"] = tuple(grasp_theta_range)
     # start_grasped may close from the calibrated touch aperture instead (ObjectGeometryCfg.grasp_start_at_touch).
     grasp_close_grasped = grasp_close
     if grasped_theta_range is not None:
