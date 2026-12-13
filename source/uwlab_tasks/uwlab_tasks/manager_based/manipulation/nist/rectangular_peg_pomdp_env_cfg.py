@@ -5,9 +5,13 @@
 
 """Rectangular-peg insertion variant for the partial-observability (POMDP) study."""
 
+from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
 
+from . import mdp as v2_mdp
 from .assembly_keypoints import RECTANGULAR_PEG_16MM, RECTANGULAR_PEG_16MM_BOARD
+from .env_cfg import _UR7E_ARM_JOINTS, _UR7E_EE_BODY, GRIPPER_GRASP_OFFSET
 from .factory_profiles import RECTANGULAR_PEG_16MM_PROFILE
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg, RectangularPeg16EventsCfg
 from .task_board_env_cfg import make_task_board_reset_positioning
@@ -20,17 +24,43 @@ GRASP_CLEARANCE_THETA = 0.008
 GRASP_START_THETA = RECTANGULAR_PEG_16MM.grasp_touch_theta_newton - GRASP_CLEARANCE_THETA
 
 
-@configclass
-class RectangularPeg16PomdpEventsCfg(RectangularPeg16EventsCfg):
-    """Published reset families, all starting with the fingers just clear of the peg faces."""
+# Families that place the peg first and then bring the hand to it.
+HAND_TO_PEG_FAMILIES = ("grasp_asset_in_air", "start_assembled")
 
-    reset_positioning = make_task_board_reset_positioning(
+
+def _make_reset_positioning() -> EventTerm:
+    """Published reset families with the hand squared up to the peg and the fingers just clear of its faces."""
+    term = make_task_board_reset_positioning(
         assembly_profile=RECTANGULAR_PEG_16MM_PROFILE,
         assembly_fraction_range=(0.0, 1.5),
         held_geom=RECTANGULAR_PEG_16MM,
         hover_anchor_offset=RECTANGULAR_PEG_16MM_BOARD.assembled_offset,
         grasp_theta_range=(GRASP_START_THETA, GRASP_START_THETA),
     )
+    # The published families aim the hand at the peg in world axes, which only fits a wide-open gripper.
+    strategies = term.params["reset_term"].params["strategies"]
+    for family in HAND_TO_PEG_FAMILIES:
+        chain = strategies[family]
+        index = next(i for i, step in enumerate(chain) if step.func is v2_mdp.reset_ee_pose_uniform)
+        chain[index] = EventTerm(
+            func=v2_mdp.reset_ee_pose_on_held_grasp,
+            mode="reset",
+            params={
+                "robot_ik_cfg": SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY),
+                "held_asset_cfg": SceneEntityCfg("rod"),
+                "held_asset_graspable_offset": RECTANGULAR_PEG_16MM.grasp_offset,
+                "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
+                "ik_iterations": 25,
+            },
+        )
+    return term
+
+
+@configclass
+class RectangularPeg16PomdpEventsCfg(RectangularPeg16EventsCfg):
+    """Published reset families, all starting with the fingers just clear of the peg faces."""
+
+    reset_positioning = _make_reset_positioning()
 
 
 @configclass

@@ -57,3 +57,20 @@ def test_pomdp_task_starts_every_family_just_clear_of_the_peg():
         assert 0.0 < touch - low < 0.02  # slightly more open than touching
     # The published task keeps its uniformly random aperture.
     assert all("theta_range" not in params for params in closes(NISTRectangularPeg16RelOSCSim2RealEnvCfg()))
+
+
+def test_pomdp_task_squares_the_hand_to_the_peg_where_the_peg_is_placed_first():
+    from uwlab_tasks.manager_based.manipulation.nist import mdp
+
+    def steps(cfg, family):
+        chain = cfg.events.reset_positioning.params["reset_term"].params["strategies"][family]
+        return [step.func for step in chain]
+
+    cfg = NISTRectangularPeg16PomdpEnvCfg()
+    for family in ("grasp_asset_in_air", "start_assembled"):
+        assert mdp.reset_ee_pose_on_held_grasp in steps(cfg, family)
+        assert mdp.reset_ee_pose_uniform not in steps(cfg, family)
+    # start_grasped already puts the peg into the hand; the published task is untouched.
+    assert mdp.reset_ee_pose_on_held_grasp not in steps(cfg, "start_grasped")
+    published = NISTRectangularPeg16RelOSCSim2RealEnvCfg()
+    assert mdp.reset_ee_pose_on_held_grasp not in steps(published, "grasp_asset_in_air")
