@@ -9,7 +9,15 @@ from isaaclab.utils import configclass
 
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg
 
+FULL_GRAVITY = (0.0, 0.0, -9.81)  # [m/s^2]
+
 
 @configclass
 class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
-    """Starts identical to the published rectangular-peg recipe; POMDP changes are layered on here."""
+    """Published rectangular-peg recipe at full gravity from the first episode."""
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        # No gravity curriculum: the reset event writes full gravity to every world.
+        self.curriculum.gravity = None
+        self.events.variable_gravity.params["gravity_distribution_params"] = (FULL_GRAVITY, FULL_GRAVITY)

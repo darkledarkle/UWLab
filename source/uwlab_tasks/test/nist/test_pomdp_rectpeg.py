@@ -22,3 +22,15 @@ def test_pomdp_task_is_registered_outside_the_published_six():
     assert spec.entry_point.endswith(":AssemblyNewtonEnv")
     assert len(TASK_CONFIGS) == 6
     assert issubclass(NISTRectangularPeg16PomdpEnvCfg, NISTRectangularPeg16RelOSCSim2RealEnvCfg)
+
+
+def test_pomdp_task_runs_at_full_gravity_without_a_curriculum():
+    cfg = NISTRectangularPeg16PomdpEnvCfg()
+    assert cfg.curriculum.gravity is None
+    low, high = cfg.events.variable_gravity.params["gravity_distribution_params"]
+    assert low == high == (0.0, 0.0, -9.81)
+    assert cfg.events.variable_gravity.params["operation"] == "abs"
+    # The published task keeps its curriculum and zero-gravity start.
+    published = NISTRectangularPeg16RelOSCSim2RealEnvCfg()
+    assert published.curriculum.gravity is not None
+    assert published.events.variable_gravity.params["gravity_distribution_params"][0] == (0.0, 0.0, 0.0)
