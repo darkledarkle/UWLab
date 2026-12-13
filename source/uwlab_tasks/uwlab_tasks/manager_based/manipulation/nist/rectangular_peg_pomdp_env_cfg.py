@@ -10,6 +10,7 @@ from isaaclab.utils import configclass
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg
 
 FULL_GRAVITY = (0.0, 0.0, -9.81)  # [m/s^2]
+SGS_TARGET = 0.66
 
 
 @configclass
@@ -21,3 +22,5 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         # No gravity curriculum: the reset event writes full gravity to every world.
         self.curriculum.gravity = None
         self.events.variable_gravity.params["gravity_distribution_params"] = (FULL_GRAVITY, FULL_GRAVITY)
+        # Sample reset states whose success rate is near this value most often.
+        self.events.reset_positioning.params["sgs_target"] = SGS_TARGET

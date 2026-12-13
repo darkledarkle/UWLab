@@ -34,3 +34,11 @@ def test_pomdp_task_runs_at_full_gravity_without_a_curriculum():
     published = NISTRectangularPeg16RelOSCSim2RealEnvCfg()
     assert published.curriculum.gravity is not None
     assert published.events.variable_gravity.params["gravity_distribution_params"][0] == (0.0, 0.0, 0.0)
+
+
+def test_pomdp_task_targets_two_thirds_success_in_sgs():
+    cfg = NISTRectangularPeg16PomdpEnvCfg()
+    assert cfg.events.reset_positioning.params["sgs"] is True
+    assert cfg.events.reset_positioning.params["sgs_target"] == 0.66
+    # The published task leaves the sampler at its 0.5 default.
+    assert "sgs_target" not in NISTRectangularPeg16RelOSCSim2RealEnvCfg().events.reset_positioning.params
