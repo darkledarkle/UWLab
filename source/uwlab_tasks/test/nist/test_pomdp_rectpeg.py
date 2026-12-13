@@ -42,3 +42,18 @@ def test_pomdp_task_targets_two_thirds_success_in_sgs():
     assert cfg.events.reset_positioning.params["sgs_target"] == 0.66
     # The published task leaves the sampler at its 0.5 default.
     assert "sgs_target" not in NISTRectangularPeg16RelOSCSim2RealEnvCfg().events.reset_positioning.params
+
+
+def test_pomdp_task_starts_every_family_just_clear_of_the_peg():
+    def closes(cfg):
+        strategies = cfg.events.reset_positioning.params["reset_term"].params["strategies"]
+        assert set(strategies) == {"grasp_asset_in_air", "start_assembled", "start_grasped"}
+        return [chain[-1].params for chain in strategies.values()]
+
+    touch = 0.699132
+    for params in closes(NISTRectangularPeg16PomdpEnvCfg()):
+        low, high = params["theta_range"]
+        assert low == high
+        assert 0.0 < touch - low < 0.02  # slightly more open than touching
+    # The published task keeps its uniformly random aperture.
+    assert all("theta_range" not in params for params in closes(NISTRectangularPeg16RelOSCSim2RealEnvCfg()))
