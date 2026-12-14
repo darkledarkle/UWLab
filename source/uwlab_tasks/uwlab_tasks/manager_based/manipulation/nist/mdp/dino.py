@@ -94,22 +94,32 @@ class dino_patch_features(ManagerTermBase):
         views = []
         if self.debug_images is not None:
             self.debug_images.clear()
+        live = None
+        if self.degradation is not None:
+            live = self.degradation.advance(self.pose_term(env, **self.pose_cfg.params))
         for index, sensor_cfg in enumerate(sensor_cfgs):
             rgb = env.scene.sensors[sensor_cfg.name].data.output["rgb"][..., :3]
+            # A frozen camera keeps its old features, so only live envs go through the degradations and DINO.
+            ids = None
+            if live is not None and self.debug_images is None:
+                ids = live[:, index].nonzero(as_tuple=True)[0]
+                rgb = rgb[ids]
             image = rgb.permute(0, 3, 1, 2).float() / 255.0
             if self.exposure:
-                image = (image * self.gain[:, index]).clamp(0.0, 1.0)
+                image = (image * (self.gain[:, index] if ids is None else self.gain[ids, index])).clamp(0.0, 1.0)
             if self.degradation is not None:
-                image = self.degradation.degrade(index, image)
+                image = self.degradation.degrade(index, image, ids)
             if self.debug_images is not None:
                 self.debug_images.append(image)
             x = ((image - self.mean) / self.std).to(torch.bfloat16)
             tokens = [self.model.forward_features(x[i : i + chunk]) for i in range(0, x.shape[0], chunk)]
-            views.append(torch.cat(tokens)[:, self.model.num_prefix_tokens :])
-        features = torch.stack(views, dim=1).to(self.store_dtype)
-        if self.degradation is not None:
-            features = self.degradation.hold(features, self.pose_term(env, **self.pose_cfg.params))
-        return features
+            tokens = torch.cat(tokens)[:, self.model.num_prefix_tokens :].to(self.store_dtype)
+            if self.degradation is None:
+                views.append(tokens)
+            else:
+                rows = live[:, index].nonzero(as_tuple=True)[0]
+                self.degradation.store(index, rows, tokens if ids is not None else tokens[rows])
+        return torch.stack(views, dim=1) if self.degradation is None else self.degradation.held
 
 
 def camera_snapshot_pose(env: ManagerBasedEnv) -> torch.Tensor:

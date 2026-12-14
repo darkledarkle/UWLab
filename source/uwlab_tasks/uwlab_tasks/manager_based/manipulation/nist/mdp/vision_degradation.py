@@ -96,27 +96,34 @@ class VisionDegradation:
             camera = torch.randint(0, self.cameras, (lost.numel(),), device=self.device)
             self.never_step[lost, camera] = torch.randint(1, self.episode_steps, (lost.numel(),), device=self.device)
 
-    def degrade(self, camera: int, image: torch.Tensor) -> torch.Tensor:
-        """Blur + noise and occlusion for one camera's ``(N, 3, H, W)`` images in [0, 1]."""
-        sel = (self.sigma_px > 0).nonzero(as_tuple=True)[0]
+    def degrade(self, camera: int, image: torch.Tensor, ids: torch.Tensor | None = None) -> torch.Tensor:
+        """Blur + noise and occlusion for one camera's ``(M, 3, H, W)`` images in [0, 1], rows being envs ``ids``."""
+        ids = torch.arange(self.n, device=self.device) if ids is None else ids
+        sel = (self.sigma_px[ids] > 0).nonzero(as_tuple=True)[0]
         if sel.numel():
             image = image.clone()
-            image[sel] = ip.blur_and_noise(image[sel], self.sigma_px[sel], self.noise_std[sel])
-        sel = (self.occlusion_share[:, camera] > 0).nonzero(as_tuple=True)[0]
+            image[sel] = ip.blur_and_noise(image[sel], self.sigma_px[ids[sel]], self.noise_std[ids[sel]])
+        sel = (self.occlusion_share[ids, camera] > 0).nonzero(as_tuple=True)[0]
         if sel.numel():
             image = image.clone()
             image[sel] = ip.apply_occlusion(
-                image[sel], self.occlusion_mask[sel, camera], self.occlusion_paint[sel, camera]
+                image[sel], self.occlusion_mask[ids[sel], camera], self.occlusion_paint[ids[sel], camera]
             )
         return image
 
-    def hold(self, features: torch.Tensor, pose: torch.Tensor) -> torch.Tensor:
-        """Advance every camera's live/frozen schedule one step and return live or held ``(N, cameras, ...)`` features.
-
-        ``pose`` ``(N, D)`` is the hand pose now; :attr:`snapshot` keeps it per camera from the last live frame.
-        """
+    def store(self, camera: int, ids: torch.Tensor, features: torch.Tensor) -> None:
+        """Keep the new features of one camera's live envs ``ids``; frozen envs keep what they had."""
         if self.held is None:
-            self.held = features.clone()
+            self.held = features.new_zeros((self.n, self.cameras) + tuple(features.shape[1:]))
+        self.held[ids, camera] = features
+
+    def advance(self, pose: torch.Tensor) -> torch.Tensor:
+        """Advance every camera's live/frozen schedule one step and return which are live, ``(N, cameras)`` bool.
+
+        Only live cameras need new features this step. ``pose`` ``(N, D)`` is the hand pose now; :attr:`snapshot`
+        keeps it per camera from the last live frame.
+        """
+        if self.snapshot is None:
             self.snapshot = pose[:, None].expand(-1, self.cameras, -1).clone()
         intermittent = self.frozen_range[:, 1] > 0
         first = self.step == 0
@@ -135,8 +142,6 @@ class VisionDegradation:
         self.frozen |= self.step[:, None] >= self.never_step
         self.frozen &= ~first[:, None]
         live = ~self.frozen
-        shape = (self.n, self.cameras) + (1,) * (features.dim() - 2)
-        self.held = torch.where(live.view(shape), features, self.held)
         self.snapshot = torch.where(live[..., None], pose[:, None], self.snapshot)
         self.step += 1
-        return self.held
+        return live
