@@ -38,6 +38,7 @@ def _use_newton_warp(camera) -> None:
     camera.update_latest_camera_pose = True  # the wrist camera follows the gripper
 
 
+ACTOR_HISTORY_STEPS = 32  # 1.6 s at 20 Hz
 DINO_IMAGE_SIZE = 224
 """Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
@@ -95,17 +96,22 @@ class PomdpRGBObservationsCfg(PomdpObservationsCfg):
             self.concatenate_terms = True  # one term: stays (N, cameras, patches, features)
 
     @configclass
-    class FramePoseCfg(ObsGroup):
-        """Hand pose when each camera's current frame was taken. After ``dino`` so it reads this step's state."""
+    class ActorHistoryCfg(PomdpObservationsCfg.ProprioCfg):
+        """Everything the actor may know apart from the images, over the last ``ACTOR_HISTORY_STEPS`` steps.
+
+        Previous actions, joint positions, hand pose, wrist force and torque, and the hand pose when each camera's
+        current frame was taken. Defined after ``dino`` so the snapshot reads this step's camera state.
+        """
 
         snapshot = ObsTerm(func=v2_mdp.camera_snapshot_pose)
 
         def __post_init__(self) -> None:
-            self.enable_corruption = False
-            self.concatenate_terms = True
+            super().__post_init__()
+            self.history_length = ACTOR_HISTORY_STEPS
+            self.flatten_history_dim = False  # (N, steps, channels), oldest first
 
     dino: DinoCfg = DinoCfg()
-    frame_pose: FramePoseCfg = FramePoseCfg()
+    actor_history: ActorHistoryCfg = ActorHistoryCfg()
 
 
 @configclass

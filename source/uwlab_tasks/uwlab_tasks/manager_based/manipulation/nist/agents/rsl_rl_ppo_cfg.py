@@ -95,15 +95,17 @@ class RslRlMAPModelCfg(RslRlMLPModelCfg):
     num_heads: int = 4
     num_layers: int = 3
     ff_dim: int = 256
+    conv_layers: list | None = None
+    tcn_width: int = 32
 
 
 @configclass
 class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
-    """The actor sees DINO patch features, proprioception and the hand pose at each camera's last live frame; the
-    critic keeps the privileged point cloud."""
+    """The actor sees DINO patch features and a history of everything else it may know; the critic keeps the
+    privileged point cloud."""
 
     obs_groups = {
-        "actor": ["proprio", "frame_pose", "dino"],
+        "actor": ["actor_history", "dino"],
         "critic": ["proprio", "pointcloud"],
     }
     actor = RslRlMAPModelCfg(
