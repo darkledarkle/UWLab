@@ -36,8 +36,8 @@ def _use_newton_warp(camera) -> None:
     camera.update_latest_camera_pose = True  # the wrist camera follows the gripper
 
 
-DINO_IMAGE_SIZE = 128
-"""Square render size [px]: an 8 x 8 grid of 16 px patches per camera."""
+DINO_IMAGE_SIZE = 224
+"""Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
 
 @configclass
