@@ -15,7 +15,7 @@ import torch
 import torch.nn.functional as F
 
 
-def gaussian_blur(image: torch.Tensor, sigma_px: torch.Tensor, max_sigma_px: float = 12.0) -> torch.Tensor:
+def gaussian_blur(image: torch.Tensor, sigma_px: torch.Tensor, max_sigma_px: float = 14.0) -> torch.Tensor:
     """Blur each image with its own Gaussian width ``sigma_px`` [px]."""
     radius = int(3 * max_sigma_px)
     x = torch.arange(-radius, radius + 1, device=image.device, dtype=image.dtype)
@@ -46,31 +46,40 @@ def occlude(
     image: torch.Tensor,
     area_fraction: torch.Tensor,
     generator: torch.Generator | None = None,
-    num_rectangles: int = 3,
+    max_shapes: int = 24,
+    shape_area_range: tuple[float, float] = (0.02, 0.15),
     mask_size: int = 56,
 ) -> torch.Tensor:
-    """Cover exactly ``area_fraction`` of each image with a random blocky shape of one random flat colour.
+    """Drop random circles and rectangles, each its own flat colour, until ``area_fraction`` of the image is covered.
 
-    The shape is the union of ``num_rectangles`` rectangles with random centres, sizes, aspect ratios and
-    rotations, grown or shrunk together until it covers the requested share. The mask is built at ``mask_size``
-    and upsampled, so its edges fall on a coarse grid.
+    Each new shape is a circle or a rotated rectangle (even odds) of random size and position, no larger than the
+    area still missing, so coverage approaches the target from below. Overlaps and parts outside the frame add less
+    than their area, which is why several shapes are needed. The mask is built at ``mask_size`` and upsampled.
     """
     n, _, h, w = image.shape
     dev, dt = image.device, image.dtype
     rand = lambda *shape: torch.rand(*shape, device=dev, dtype=dt, generator=generator)  # noqa: E731
-    k = num_rectangles
-    centre = rand(n, k, 2)
-    half = 0.5 * (0.3 + 0.7 * rand(n, k, 1)) * torch.cat([a := 0.4 + 1.2 * rand(n, k, 1), 1.6 - a], dim=-1)
-    angle = rand(n, k) * torch.pi
     grid = (torch.arange(mask_size, device=dev, dtype=dt) + 0.5) / mask_size
-    xy = torch.stack(torch.meshgrid(grid, grid, indexing="xy"), dim=-1).reshape(1, 1, -1, 2) - centre[:, :, None]
-    cos, sin = angle.cos()[..., None], angle.sin()[..., None]
-    u = (xy[..., 0] * cos + xy[..., 1] * sin).abs() / half[..., :1]
-    v = (-xy[..., 0] * sin + xy[..., 1] * cos).abs() / half[..., 1:]
-    # Smallest common scale at which some rectangle reaches the pixel; thresholding it grows the whole shape.
-    score = torch.maximum(u, v).amin(dim=1)
-    count = (area_fraction.clamp(0, 1) * score.shape[1]).round().long()
-    cutoff = torch.cat([score.new_zeros(n, 1), score.sort(dim=1).values], dim=1).gather(1, count[:, None])
-    mask = (score <= cutoff).reshape(n, 1, mask_size, mask_size) & (count > 0)[:, None, None, None]
-    mask = F.interpolate(mask.to(dt), size=(h, w), mode="nearest") > 0.5
-    return torch.where(mask, rand(n, 3)[:, :, None, None], image)
+    gx, gy = grid[None, None, :], grid[None, :, None]
+    target = area_fraction.clamp(0, 1)
+    owner = torch.full((n, mask_size, mask_size), -1, device=dev, dtype=torch.long)
+    lo, hi = shape_area_range
+    for index in range(max_shapes):
+        missing = target - (owner >= 0).to(dt).mean(dim=(1, 2))
+        area = torch.minimum(lo + (hi - lo) * rand(n), missing).clamp_min(0)
+        x, y = gx - rand(n)[:, None, None], gy - rand(n)[:, None, None]
+        circle = (x**2 + y**2) < (area / torch.pi)[:, None, None]
+        aspect, angle = 0.4 * 6.25 ** rand(n), rand(n) * torch.pi
+        half_w, half_h = 0.5 * (area * aspect).sqrt(), 0.5 * (area / aspect).sqrt()
+        cos, sin = angle.cos()[:, None, None], angle.sin()[:, None, None]
+        rectangle = ((x * cos + y * sin).abs() < half_w[:, None, None]) & (
+            (-x * sin + y * cos).abs() < half_h[:, None, None]
+        )
+        shape = torch.where((rand(n) < 0.5)[:, None, None], circle, rectangle) & (missing > 0)[:, None, None]
+        owner = torch.where(shape & (owner < 0), index, owner)
+    colours = rand(n, max_shapes, 3)
+    paint = colours.gather(1, owner.clamp_min(0).reshape(n, -1, 1).expand(-1, -1, 3))
+    paint = paint.reshape(n, mask_size, mask_size, 3).permute(0, 3, 1, 2)
+    paint = F.interpolate(paint, size=(h, w), mode="nearest")
+    mask = F.interpolate((owner >= 0).to(dt)[:, None], size=(h, w), mode="nearest") > 0.5
+    return torch.where(mask, paint, image)
