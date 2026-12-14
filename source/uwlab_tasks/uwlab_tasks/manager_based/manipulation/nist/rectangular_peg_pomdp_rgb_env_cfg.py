@@ -44,6 +44,9 @@ BLUR_NOISE_LEVELS = {
     "easy": {"sigma_px": (3.0, 5.0), "noise_std": (0.10, 0.20)},
     "hard": {"sigma_px": (10.0, 14.0), "noise_std": (0.25, 0.35)},
 }
+# Occlusion levels: share of the image covered, summed over the side and wrist cameras and split at random per
+# episode, so one view is usually much clearer than the other.
+OCCLUSION_TOTALS = {"easy": 0.60, "hard": 1.00}
 
 
 @configclass
