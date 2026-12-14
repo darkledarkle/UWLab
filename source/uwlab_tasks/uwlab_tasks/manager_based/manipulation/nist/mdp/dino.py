@@ -47,6 +47,8 @@ class dino_patch_features(ManagerTermBase):
         self.mean = torch.tensor(model.pretrained_cfg["mean"], device=env.device).view(shape)
         self.std = torch.tensor(model.pretrained_cfg["std"], device=env.device).view(shape)
         self.store_dtype = getattr(torch, cfg.params.get("store_dtype") or "float16")
+        self.exposure = cfg.params.get("exposure")  # {"gain": (low, high), "tint": float}, redrawn per episode
+        self.gain = torch.ones(env.num_envs, len(cfg.params["sensor_cfgs"]), 3, 1, 1, device=env.device)
         self.degradation: VisionDegradation | None = None
         if cfg.params.get("degradation"):
             self.degradation = VisionDegradation(
@@ -66,6 +68,12 @@ class dino_patch_features(ManagerTermBase):
         self.debug_images: list[torch.Tensor] | None = [] if cfg.params.get("keep_images") else None
 
     def reset(self, env_ids=None) -> None:
+        if self.exposure:
+            rows = self.gain[slice(None) if env_ids is None else env_ids]
+            low, high = self.exposure["gain"]
+            gain = low + (high - low) * torch.rand(*rows.shape[:2], 1, 1, 1, device=rows.device)
+            tint = self.exposure.get("tint", 0.0) * (2 * torch.rand_like(rows) - 1)
+            self.gain[slice(None) if env_ids is None else env_ids] = gain + tint
         if self.degradation is not None:
             ids = torch.arange(self._env.num_envs, device=self._env.device)
             self.degradation.reset(ids if env_ids is None else ids[env_ids])
@@ -78,6 +86,7 @@ class dino_patch_features(ManagerTermBase):
         model: str | None = None,
         chunk: int = 1024,
         store_dtype: str | None = None,
+        exposure: dict | None = None,
         degradation: dict | None = None,
         pose_term: ObservationTermCfg | None = None,
         keep_images: bool | None = None,
@@ -88,6 +97,8 @@ class dino_patch_features(ManagerTermBase):
         for index, sensor_cfg in enumerate(sensor_cfgs):
             rgb = env.scene.sensors[sensor_cfg.name].data.output["rgb"][..., :3]
             image = rgb.permute(0, 3, 1, 2).float() / 255.0
+            if self.exposure:
+                image = (image * self.gain[:, index]).clamp(0.0, 1.0)
             if self.degradation is not None:
                 image = self.degradation.degrade(index, image)
             if self.debug_images is not None:
