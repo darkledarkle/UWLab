@@ -23,6 +23,7 @@ parser.add_argument("--task", default="UW-Rod-Insert-Ur7e-v0")
 parser.add_argument("--num_envs", type=int, default=128, help="Environments per GPU/rank")
 parser.add_argument("--seed", type=int, default=42)
 parser.add_argument("--distributed", action="store_true", help="Use torchrun rank-local devices")
+parser.add_argument("--logger", choices=("tensorboard", "wandb"), default="tensorboard", help="Training logger")
 parser.add_argument("--max_iterations", type=int, default=15000)
 parser.add_argument("--buffer_size", type=int, default=32768)
 parser.add_argument("--reset_bank", type=Path)
@@ -126,7 +127,7 @@ def main(cfg):
             return
         agent = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
         agent.seed = args.seed
-        agent.logger = "tensorboard"
+        agent.logger = args.logger
         agent.save_interval = min(args.save_interval, args.max_iterations)
         dump_yaml(str(rank_output / "agent.yaml"), agent)
         runner = AtomicOnPolicyRunner(
