@@ -32,6 +32,10 @@ SGS_TARGET = 0.66
 
 # Policy rate. Physics stays at 100 Hz; the policy acts every CONTROL_DECIMATION ticks (the published recipe uses 10).
 CONTROL_DECIMATION = 5  # 20 Hz
+# Solid stainless steel at the peg's 15.7 x 9.8 x 50 mm; the base task's 0.019 kg is about a third of that.
+PEG_MASS = 0.061  # kg, randomized by +-30 percent per environment
+from .task_board_env_cfg import make_task_board_mass_randomization
+
 EPISODE_LENGTH_S = 14.0  # as AlphaNIST; the published task runs 16 s
 # Robotiq driver angle [rad] the closed-start families begin at: the calibrated angle where the pads touch the peg.
 GRASP_START_THETA = RECTANGULAR_PEG_16MM.grasp_touch_theta_newton
@@ -207,6 +211,7 @@ class RectangularPeg16PomdpEventsCfg(RectangularPeg16EventsCfg):
     """Published reset families, all starting with the fingers touching the peg faces."""
 
     reset_positioning = _make_reset_positioning()
+    rand_mass_rod = make_task_board_mass_randomization(PEG_MASS)
 
 
 @configclass
@@ -219,6 +224,7 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
     def __post_init__(self) -> None:
         super().__post_init__()
         # Joint reaction forces of the arm, read by the wrist force/torque observations.
+        self.scene.rod.spawn.mass_props.mass = PEG_MASS
         self.scene.wrist_ft = JointWrenchSensorCfg(prim_path="{ENV_REGEX_NS}/Robot", update_period=0.0)
         # No gravity curriculum: the reset event writes full gravity to every world.
         self.curriculum.gravity = None
