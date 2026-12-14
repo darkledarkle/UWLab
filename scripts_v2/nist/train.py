@@ -26,6 +26,9 @@ parser.add_argument("--distributed", action="store_true", help="Use torchrun ran
 parser.add_argument("--logger", choices=("tensorboard", "wandb"), default="tensorboard", help="Training logger")
 parser.add_argument("--max_iterations", type=int, default=15000)
 parser.add_argument("--num_mini_batches", type=int, help="PPO minibatches per epoch; raise with --num_envs")
+parser.add_argument(
+    "--vision_configs", help="Comma-separated vision degradation configs to sample with equal weight (default: all)"
+)
 parser.add_argument("--buffer_size", type=int, default=32768)
 parser.add_argument("--reset_bank", type=Path)
 parser.add_argument("--collect_only", action="store_true")
@@ -168,6 +171,13 @@ if int(os.environ.get("WORLD_SIZE", "1")) > 1:
     args.device = f"cuda:{int(os.environ['LOCAL_RANK'])}"
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
 cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
+if args.vision_configs:
+    degradation = cfg.observations.dino.features.params["degradation"]
+    chosen = args.vision_configs.split(",")
+    if unknown := set(chosen) - set(degradation["weights"]):
+        raise ValueError(f"Unknown vision configs {sorted(unknown)}; choose from {sorted(degradation['weights'])}")
+    degradation["weights"] = {name: 1.0 for name in chosen}
+    print(f"VISION_CONFIGS {chosen}", flush=True)
 print(f"SGS_COLLISION_CAPACITY triangle_pairs={size_collision_buffers(cfg)}", flush=True)
 with launch_simulation(cfg, args):
     main(cfg)
