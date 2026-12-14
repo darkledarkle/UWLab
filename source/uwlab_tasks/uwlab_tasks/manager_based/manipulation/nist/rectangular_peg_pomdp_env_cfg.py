@@ -13,7 +13,13 @@ from isaaclab.utils import configclass
 
 from . import mdp as v2_mdp
 from .assembly_keypoints import RECTANGULAR_PEG_16MM, RECTANGULAR_PEG_16MM_BOARD
-from .env_cfg import _UR7E_ARM_JOINTS, _UR7E_EE_BODY, GRIPPER_GRASP_OFFSET, ROD_AIR_RANGE
+from .env_cfg import (
+    _UR7E_ARM_JOINTS,
+    _UR7E_EE_BODY,
+    GRIPPER_GRASP_OFFSET,
+    ROD_AIR_RANGE,
+    UR7E_GRIPPER_COUPLING,
+)
 from .factory_profiles import RECTANGULAR_PEG_16MM_PROFILE
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg, RectangularPeg16EventsCfg
 from .task_board_env_cfg import make_task_board_reset_positioning
@@ -47,6 +53,33 @@ RANDOM_HAND_RANGE = {
     "z": (-0.025, 0.005),  # from the nominal grasp toward the middle of the peg
     "pitch": (-0.5, 0.5),  # peg tilted between the pads
 }
+
+# start_pickup: the peg is dropped over the board area and left where it comes to rest, on the board or the table.
+PICKUP_UPRIGHT_FRACTION = 0.25  # share stood up on its tip where it came to rest
+PICKUP_DROP_RANGE = {
+    "x": ROD_AIR_RANGE["x"],
+    "y": ROD_AIR_RANGE["y"],
+    "z": (0.095, 0.12),  # clears the board at any orientation
+    "roll": (-math.pi, math.pi),
+    "pitch": (-math.pi, math.pi),
+    "yaw": (-math.pi, math.pi),
+}
+# Bounding box of the peg in its own frame (tip at the origin): lower and upper corner [m].
+PEG_BOX = ((-0.008, -0.005, 0.0), (0.008, 0.005, 0.05))
+# Arm joints while the peg falls: straight up, clear of the table.
+PICKUP_PARK_ARM_JOINTS = (0.0, -math.pi / 2, 0.0, -math.pi / 2, 0.0, 0.0)
+PICKUP_SETTLE_TIME_S = 1.0
+# A standing peg: hand on its grasp frame, up to 1 cm higher, fingers just clear.
+PICKUP_UPRIGHT_HAND_RANGE = {"z": (0.0, 0.01)}
+# A lying peg: hand pointing down, hovering over the grasp point with the fingers open (world axes).
+PICKUP_HOVER_HAND_RANGE = {
+    "x": (-0.03, 0.03),
+    "y": (-0.03, 0.03),
+    "z": (0.04, 0.10),
+    "pitch": (math.pi / 2 - 0.3, math.pi / 2 + 0.3),
+    "yaw": (-math.pi, math.pi),
+}
+PICKUP_HOVER_THETA = 0.0  # fully open
 
 
 def _make_reset_positioning() -> EventTerm:
@@ -89,6 +122,49 @@ def _make_reset_positioning() -> EventTerm:
         ),
         hand_on_peg.replace(params={**hand_on_peg.params, "pose_range": RANDOM_HAND_RANGE}),
         strategies["grasp_asset_in_air"][2],
+    ]
+    arm_ik = SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY)
+    # Rejects a peg that did not come to rest (the settle step parks it high above the scene).
+    term.params["acceptance_conditions"]["held_object_in_workspace"] = v2_mdp.held_object_in_workspace
+    strategies["start_pickup"] = [
+        EventTerm(
+            func=v2_mdp.reset_object_pose_uniform,
+            mode="reset",
+            params={
+                "asset_cfg": SceneEntityCfg("rod"),
+                "support_cfg": SceneEntityCfg("ur5_metal_support"),
+                "pose_range": PICKUP_DROP_RANGE,
+            },
+        ),
+        EventTerm(
+            func=v2_mdp.settle_object_under_gravity,
+            mode="reset",
+            params={
+                "asset_cfg": SceneEntityCfg("rod"),
+                "support_cfg": SceneEntityCfg("ur5_metal_support"),
+                "robot_cfg": SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS),
+                "park_joint_pos": PICKUP_PARK_ARM_JOINTS,
+                "object_box": PEG_BOX,
+                "reset_assets": tuple(term.params["reset_assets"]),
+                "upright_fraction": PICKUP_UPRIGHT_FRACTION,
+                "settle_time_s": PICKUP_SETTLE_TIME_S,
+            },
+        ),
+        EventTerm(
+            func=v2_mdp.reset_ee_pose_for_pickup,
+            mode="reset",
+            params={
+                "robot_ik_cfg": arm_ik,
+                "pose_range": PICKUP_HOVER_HAND_RANGE,
+                "held_asset_cfg": SceneEntityCfg("rod"),
+                "held_asset_graspable_offset": RECTANGULAR_PEG_16MM.grasp_offset,
+                "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
+                "upright_pose_range": PICKUP_UPRIGHT_HAND_RANGE,
+                "gripper_coupling": UR7E_GRIPPER_COUPLING,
+                "upright_theta": GRASP_START_THETA,
+                "hover_theta": PICKUP_HOVER_THETA,
+            },
+        ),
     ]
     return term
 
