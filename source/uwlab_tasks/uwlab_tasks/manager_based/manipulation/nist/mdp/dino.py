@@ -46,7 +46,7 @@ class dino_patch_features(ManagerTermBase):
         shape = (1, 3, 1, 1)
         self.mean = torch.tensor(model.pretrained_cfg["mean"], device=env.device).view(shape)
         self.std = torch.tensor(model.pretrained_cfg["std"], device=env.device).view(shape)
-        self.store_dtype = getattr(torch, cfg.params.get("store_dtype") or "float16")
+        self.store_dtype = getattr(torch, cfg.params.get("store_dtype") or "bfloat16")
         self.exposure = cfg.params.get("exposure")  # {"gain": (low, high), "tint": float}, redrawn per episode
         self.gain = torch.ones(env.num_envs, len(cfg.params["sensor_cfgs"]), 3, 1, 1, device=env.device)
         self.degradation: VisionDegradation | None = None

@@ -18,16 +18,21 @@ from rsl_rl.modules import EmpiricalNormalization, HiddenState
 class AttentionPool(nn.Module):
     """Learned queries cross-attend over one camera's patch grid and return ``queries`` tokens of ``width``.
 
-    The queries decide which patches matter; the frozen features are used as keys and values at their own size.
+    The patch features are first projected to ``width`` in their stored half precision, so a large PPO minibatch is
+    never copied to float32 at the features' full size; the queries then decide which patches matter.
     """
 
     def __init__(self, features: int, width: int, heads: int, queries: int, ff_dim: int) -> None:
         super().__init__()
         self.queries = nn.Parameter(torch.randn(1, queries, width) * 0.02)
-        self.attn = nn.MultiheadAttention(width, heads, kdim=features, vdim=features, batch_first=True)
+        self.embed = nn.Linear(features, width)
+        self.attn = nn.MultiheadAttention(width, heads, batch_first=True)
         self.ff = nn.Sequential(nn.LayerNorm(width), nn.Linear(width, ff_dim), nn.GELU(), nn.Linear(ff_dim, width))
 
     def forward(self, patches: torch.Tensor) -> torch.Tensor:
+        with torch.autocast(patches.device.type, dtype=torch.bfloat16):
+            patches = self.embed(patches)
+        patches = patches.float()
         query = self.queries.expand(patches.shape[0], -1, -1)
         pooled = self.attn(query, patches, patches, need_weights=False)[0]
         return pooled + self.ff(pooled)
@@ -154,7 +159,8 @@ class MAPModel(MLPModel):
             sequence = self._sequence(obs)
             sequence = self.history_normalizer(sequence.flatten(0, 1)).reshape_as(sequence)
             tokens.append(self.history_token(sequence).unsqueeze(1))
-        patches = torch.cat([obs[g] for g in self.visual_groups], dim=1).float()
+        patches = [obs[g] for g in self.visual_groups]
+        patches = patches[0] if len(patches) == 1 else torch.cat(patches, dim=1)  # kept in half precision
         batch, cameras = patches.shape[:2]
         pooled = self.pool(patches.flatten(0, 1)).unflatten(0, (batch, cameras)) + self.camera_embedding
         tokens = torch.cat([self.readout_token.expand(batch, -1, -1), *tokens, pooled.flatten(1, 2)], dim=1)
