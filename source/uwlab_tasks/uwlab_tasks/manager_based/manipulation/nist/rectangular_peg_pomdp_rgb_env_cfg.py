@@ -9,6 +9,7 @@ Same physics, resets, rewards and state observations as the POMDP task; this add
 workspace curtains, visual randomization and a DINOv3 patch-feature observation group.
 """
 
+from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
 from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
@@ -31,6 +32,20 @@ from .rgb_dagger_cfg import NISTRGBDAggerSceneCfg, NISTVisualDREventsCfg
 RENDERER = "newton_warp"
 """``"newton_warp"``: Warp ray caster on the physics arrays, fast enough for PPO on images. ``"ovrtx"``: PR 51's
 ray-traced look, about 250 env steps/s on one GPU."""
+
+
+# Solid colours for the Warp cameras, redrawn on every reset: (dark RGB, bright RGB, tint) per surface. Brightness is
+# drawn between dark and bright and each channel then moves by up to tint. The mat and curtains are black in the
+# scene and stay dark; the peg varies most because its real colour depends on the part.
+WARP_COLOR_RANGES = {
+    r"Table/visuals/vention_mat": ((0.0, 0.0, 0.0), (0.20, 0.20, 0.20), 0.03),
+    r"Table/visuals/vention_metal": ((0.0, 0.15, 0.20), (0.10, 0.35, 0.40), 0.05),
+    r"Curtain(Left|Back|Right)/geometry": ((0.0, 0.0, 0.0), (0.15, 0.15, 0.15), 0.03),
+    r"NistBoard/visuals": ((0.45, 0.45, 0.45), (0.90, 0.90, 0.90), 0.05),
+    r"RectangularPeg16MM/.*/visuals": ((0.25, 0.25, 0.25), (0.95, 0.95, 0.95), 0.30),
+    r"Robot/(left|right)_inner_finger/visuals": ((0.05, 0.05, 0.05), (0.60, 0.60, 0.60), 0.05),
+    r"Robot/robotiq_base_link/visuals/D415_to_Robotiq_Mount": ((0.05, 0.05, 0.05), (0.50, 0.50, 0.50), 0.05),
+}
 
 
 def _use_newton_warp(camera) -> None:
@@ -152,3 +167,7 @@ class NISTRectangularPeg16PomdpRGBEnvCfg(NISTRectangularPeg16PomdpEnvCfg):
             # Newton Warp shares one ray field across envs: keep the mount jitter, fix the focal length.
             focal = float(camera.spawn.focal_length)
             getattr(self.events, f"randomize_{name}_mount").params["focal_length_range"] = (focal, focal)
+        if RENDERER == "newton_warp":
+            self.events.randomize_warp_colors = EventTerm(
+                func=v2_mdp.randomize_newton_shape_colors, mode="reset", params={"surfaces": WARP_COLOR_RANGES}
+            )
