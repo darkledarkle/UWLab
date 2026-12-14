@@ -13,6 +13,8 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import ManagerTermBase, ObservationTermCfg, SceneEntityCfg
 
+from .vision_degradation import VisionDegradation
+
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
 
@@ -26,6 +28,9 @@ class dino_patch_features(ManagerTermBase):
     Cameras follow ``sensor_cfgs`` order and patches are row-major. The class and register tokens are dropped: the
     policy pools the patch grid itself. The backbone never trains, so running it here keeps it out of the PPO update
     and stores features, not images, in the rollout.
+
+    With ``degradation`` (see :class:`VisionDegradation`) images are blurred, noised and occluded before the
+    backbone, and frozen cameras return the features of their last live frame.
     """
 
     def __init__(self, cfg: ObservationTermCfg, env: ManagerBasedEnv):
@@ -42,6 +47,28 @@ class dino_patch_features(ManagerTermBase):
         self.mean = torch.tensor(model.pretrained_cfg["mean"], device=env.device).view(shape)
         self.std = torch.tensor(model.pretrained_cfg["std"], device=env.device).view(shape)
         self.store_dtype = getattr(torch, cfg.params.get("store_dtype") or "float16")
+        self.degradation: VisionDegradation | None = None
+        if cfg.params.get("degradation"):
+            self.degradation = VisionDegradation(
+                cfg.params["degradation"],
+                env.num_envs,
+                len(cfg.params["sensor_cfgs"]),
+                env.device,
+                env.step_dt,
+                env.cfg.episode_length_s,
+            )
+            env.__dict__["_vision_degradation"] = self.degradation  # read by camera_snapshot_pose
+            self.pose_cfg = cfg.params["pose_term"]
+            self.pose_term = self.pose_cfg.func
+            for value in self.pose_cfg.params.values():
+                if isinstance(value, SceneEntityCfg):
+                    value.resolve(env.scene)
+        self.debug_images: list[torch.Tensor] | None = [] if cfg.params.get("keep_images") else None
+
+    def reset(self, env_ids=None) -> None:
+        if self.degradation is not None:
+            ids = torch.arange(self._env.num_envs, device=self._env.device)
+            self.degradation.reset(ids if env_ids is None else ids[env_ids])
 
     @torch.no_grad()
     def __call__(
@@ -51,11 +78,33 @@ class dino_patch_features(ManagerTermBase):
         model: str | None = None,
         chunk: int = 1024,
         store_dtype: str | None = None,
+        degradation: dict | None = None,
+        pose_term: ObservationTermCfg | None = None,
+        keep_images: bool | None = None,
     ) -> torch.Tensor:
         views = []
-        for sensor_cfg in sensor_cfgs:
+        if self.debug_images is not None:
+            self.debug_images.clear()
+        for index, sensor_cfg in enumerate(sensor_cfgs):
             rgb = env.scene.sensors[sensor_cfg.name].data.output["rgb"][..., :3]
-            x = ((rgb.permute(0, 3, 1, 2).float() / 255.0 - self.mean) / self.std).to(torch.bfloat16)
+            image = rgb.permute(0, 3, 1, 2).float() / 255.0
+            if self.degradation is not None:
+                image = self.degradation.degrade(index, image)
+            if self.debug_images is not None:
+                self.debug_images.append(image)
+            x = ((image - self.mean) / self.std).to(torch.bfloat16)
             tokens = [self.model.forward_features(x[i : i + chunk]) for i in range(0, x.shape[0], chunk)]
             views.append(torch.cat(tokens)[:, self.model.num_prefix_tokens :])
-        return torch.stack(views, dim=1).to(self.store_dtype)
+        features = torch.stack(views, dim=1).to(self.store_dtype)
+        if self.degradation is not None:
+            features = self.degradation.hold(features, self.pose_term(env, **self.pose_cfg.params))
+        return features
+
+
+def camera_snapshot_pose(env: ManagerBasedEnv) -> torch.Tensor:
+    """Hand pose at the moment each camera's current frame was taken, ``(num_envs, cameras * pose_dim)``.
+
+    Equal to the current pose while a camera is live. Must be computed after :class:`dino_patch_features` in the
+    same step, so place its observation group after the feature group.
+    """
+    return env.__dict__["_vision_degradation"].snapshot.flatten(1)
