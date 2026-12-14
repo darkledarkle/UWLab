@@ -29,10 +29,8 @@ SGS_TARGET = 0.66
 
 # Policy rate. Physics stays at 100 Hz; the policy acts every CONTROL_DECIMATION ticks (the published recipe uses 10).
 CONTROL_DECIMATION = 5  # 20 Hz
-# Robotiq driver angle [rad] the fingers open past the calibrated touch angle (larger angle = more closed).
-# Estimated as about 0.8 mm of total pad clearance; not yet measured in simulation.
-GRASP_CLEARANCE_THETA = 0.008
-GRASP_START_THETA = RECTANGULAR_PEG_16MM.grasp_touch_theta_newton - GRASP_CLEARANCE_THETA
+# Robotiq driver angle [rad] the closed-start families begin at: the calibrated angle where the pads touch the peg.
+GRASP_START_THETA = RECTANGULAR_PEG_16MM.grasp_touch_theta_newton
 
 
 # Families that place the peg first and then bring the hand to it.
@@ -69,7 +67,7 @@ PEG_BOX = ((-0.008, -0.005, 0.0), (0.008, 0.005, 0.05))
 # Arm joints while the peg falls: straight up, clear of the table.
 PICKUP_PARK_ARM_JOINTS = (0.0, -math.pi / 2, 0.0, -math.pi / 2, 0.0, 0.0)
 PICKUP_SETTLE_TIME_S = 1.0
-# A standing peg: hand on its grasp frame, up to 1 cm higher, fingers just clear.
+# A standing peg: hand on its grasp frame, up to 1 cm higher, fingers at the touch angle.
 PICKUP_UPRIGHT_HAND_RANGE = {"z": (0.0, 0.01)}
 # A lying peg: hand pointing down, hovering over the grasp point with the fingers open (world axes).
 PICKUP_HOVER_HAND_RANGE = {
@@ -83,7 +81,7 @@ PICKUP_HOVER_THETA = 0.0  # fully open
 
 
 def _make_reset_positioning() -> EventTerm:
-    """Published reset families with the hand squared up to the peg and the fingers just clear of its faces."""
+    """Published reset families with the hand squared up to the peg and the fingers touching its faces."""
     term = make_task_board_reset_positioning(
         assembly_profile=RECTANGULAR_PEG_16MM_PROFILE,
         assembly_fraction_range=(0.0, 1.5),
@@ -171,7 +169,7 @@ def _make_reset_positioning() -> EventTerm:
 
 @configclass
 class RectangularPeg16PomdpEventsCfg(RectangularPeg16EventsCfg):
-    """Published reset families, all starting with the fingers just clear of the peg faces."""
+    """Published reset families, all starting with the fingers touching the peg faces."""
 
     reset_positioning = _make_reset_positioning()
 
