@@ -34,9 +34,10 @@ class AttentionPool(nn.Module):
 
 
 DEFAULT_CONV_LAYERS = {
-    # history length -> ((kernel, stride), ...); both leave 3 time positions before the flatten
+    # history length -> ((kernel, stride), ...); all leave 3 time positions before the flatten
     16: ((4, 2), (3, 1), (3, 1)),
     32: ((8, 4), (3, 1), (3, 1)),
+    48: ((8, 4), (3, 2), (3, 1)),
 }
 
 
