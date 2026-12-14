@@ -8,7 +8,9 @@
 import math
 
 from isaaclab.managers import EventTermCfg as EventTerm
+from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
+from isaaclab.sensors import JointWrenchSensorCfg
 from isaaclab.utils import configclass
 
 from . import mdp as v2_mdp
@@ -22,6 +24,7 @@ from .env_cfg import (
 )
 from .factory_profiles import RECTANGULAR_PEG_16MM_PROFILE
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg, RectangularPeg16EventsCfg
+from .rel_osc_env_cfg import Sim2RealObservationsCfg
 from .task_board_env_cfg import make_task_board_reset_positioning
 
 FULL_GRAVITY = (0.0, 0.0, -9.81)  # [m/s^2]
@@ -78,6 +81,37 @@ PICKUP_HOVER_HAND_RANGE = {
     "yaw": (-math.pi, math.pi),
 }
 PICKUP_HOVER_THETA = 0.0  # fully open
+
+# Wrist force/torque sensor model, fitted to recordings of the real UR7e flange sensor (2026-11-02).
+WRIST_FORCE_NOISE = {"white_std": 0.05, "bias_std": 0.2, "drift_std": 0.01, "clip": (-50.0, 50.0)}  # [N], [N/s]
+WRIST_TORQUE_NOISE = {"white_std": 0.002, "bias_std": 0.02, "drift_std": 0.002, "clip": (-10.0, 10.0)}  # [N m]
+WRIST_GAIN_RANGE = (0.9, 1.1)  # not measured; from the datasheet accuracy
+WRIST_TZ_COUPLING_RANGE = (0.0, 0.1)  # share of the last joint's motor torque left in torque z
+
+
+def _wrist_obs(component: str, noise: dict, coupling_range: tuple[float, float]) -> ObsTerm:
+    return ObsTerm(
+        func=v2_mdp.wrist_ft_model,
+        params={
+            "sensor_cfg": SceneEntityCfg("wrist_ft"),
+            "component": component,
+            "gain_range": WRIST_GAIN_RANGE,
+            "coupling_range": coupling_range,
+            **noise,
+        },
+    )
+
+
+@configclass
+class PomdpObservationsCfg(Sim2RealObservationsCfg):
+    """Published observations plus the wrist force/torque reading in the proprioception group."""
+
+    @configclass
+    class ProprioCfg(Sim2RealObservationsCfg.ProprioCfg):
+        wrist_force = _wrist_obs("force", WRIST_FORCE_NOISE, (0.0, 0.0))
+        wrist_torque = _wrist_obs("torque", WRIST_TORQUE_NOISE, WRIST_TZ_COUPLING_RANGE)
+
+    proprio: ProprioCfg = ProprioCfg()
 
 
 def _make_reset_positioning() -> EventTerm:
@@ -179,9 +213,12 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
     """Published rectangular-peg recipe at full gravity with pre-shaped grasps."""
 
     events: RectangularPeg16PomdpEventsCfg = RectangularPeg16PomdpEventsCfg()
+    observations: PomdpObservationsCfg = PomdpObservationsCfg()
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        # Joint reaction forces of the arm, read by the wrist force/torque observations.
+        self.scene.wrist_ft = JointWrenchSensorCfg(prim_path="{ENV_REGEX_NS}/Robot", update_period=0.0)
         # No gravity curriculum: the reset event writes full gravity to every world.
         self.curriculum.gravity = None
         self.events.variable_gravity.params["gravity_distribution_params"] = (FULL_GRAVITY, FULL_GRAVITY)
