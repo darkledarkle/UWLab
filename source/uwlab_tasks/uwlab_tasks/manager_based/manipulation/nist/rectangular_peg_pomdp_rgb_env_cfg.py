@@ -39,6 +39,12 @@ def _use_newton_warp(camera) -> None:
 DINO_IMAGE_SIZE = 224
 """Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
+# Blur + noise levels (blur width [px] at 224 px, noise std on a 0-1 image scale), drawn uniformly per episode.
+BLUR_NOISE_LEVELS = {
+    "easy": {"sigma_px": (3.0, 5.0), "noise_std": (0.10, 0.20)},
+    "hard": {"sigma_px": (10.0, 14.0), "noise_std": (0.25, 0.35)},
+}
+
 
 @configclass
 class PomdpRGBObservationsCfg(PomdpObservationsCfg):
