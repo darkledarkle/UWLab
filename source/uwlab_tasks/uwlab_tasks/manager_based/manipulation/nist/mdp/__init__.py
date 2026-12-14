@@ -30,4 +30,5 @@ from .rewards import (  # noqa: F401
     joint_vel_l2_clamped,
     success_reward,
 )
+from .wrist_ft import wrist_ft_model  # noqa: F401
 from .terminations import abnormal_robot, assembled_success, progress_context, rod_out_of_bound  # noqa: F401
