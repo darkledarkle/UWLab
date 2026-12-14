@@ -33,12 +33,41 @@ class AttentionPool(nn.Module):
         return pooled + self.ff(pooled)
 
 
+DEFAULT_CONV_LAYERS = {
+    # history length -> ((kernel, stride), ...); both leave 3 time positions before the flatten
+    16: ((4, 2), (3, 1), (3, 1)),
+    32: ((8, 4), (3, 1), (3, 1)),
+}
+
+
+class HistoryEncoder(nn.Module):
+    """Temporal convolution over a ``(N, H, C)`` sequence (oldest first), returning ``(N, latent_dim)``."""
+
+    def __init__(self, channels: int, history: int, conv_layers, width: int, latent_dim: int) -> None:
+        super().__init__()
+        self.embed = nn.Sequential(nn.Linear(channels, width), nn.ELU())
+        convs: list[nn.Module] = []
+        length = history
+        for kernel, stride in conv_layers:
+            convs += [nn.Conv1d(width, width, kernel_size=kernel, stride=stride), nn.ELU()]
+            length = (length - kernel) // stride + 1
+        if length < 1:
+            raise ValueError(f"conv_layers {conv_layers} reduce a history of {history} below one sample.")
+        self.convs = nn.Sequential(*convs)
+        self.head = nn.Linear(width * length, latent_dim)
+
+    def forward(self, sequence: torch.Tensor) -> torch.Tensor:
+        return self.head(self.convs(self.embed(sequence).transpose(1, 2)).flatten(1))
+
+
 class MAPModel(MLPModel):
     """Policy over patch-feature groups ``(batch, cameras, patches, features)`` and flat state groups.
 
     Each camera is pooled to ``num_queries`` tokens by one shared :class:`AttentionPool` and tagged with a learned
-    camera embedding. The flat groups are normalized, concatenated and projected to one state token. A transformer
-    mixes the tokens and the readout token feeds the MLP head.
+    camera embedding. The other groups are normalized, concatenated and projected to one state token. If they carry
+    a history, ``(batch, steps, channels)`` oldest first, that token is the newest step and a second token is a
+    temporal convolution over all steps: memory covers everything except vision. A transformer mixes the tokens and
+    the readout token feeds the MLP head.
     """
 
     def __init__(
@@ -57,6 +86,8 @@ class MAPModel(MLPModel):
         num_heads: int = 4,
         num_layers: int = 3,
         ff_dim: int = 256,
+        conv_layers: tuple[tuple[int, int], ...] | list | None = None,
+        tcn_width: int = 32,
     ) -> None:
         self.visual_groups = [g for g in obs_groups[obs_set] if g in visual_groups]
         if not self.visual_groups:
@@ -72,6 +103,12 @@ class MAPModel(MLPModel):
         self.pool = AttentionPool(shapes[0][-1], d_model, num_heads, num_queries, ff_dim)
         self.camera_embedding = nn.Parameter(torch.randn(cameras, 1, d_model) * 0.02)
         self.state_token = nn.Linear(self.obs_dim, d_model)
+        self.history_token: HistoryEncoder | None = None
+        if self.history > 1:
+            convs = conv_layers if conv_layers is not None else DEFAULT_CONV_LAYERS.get(self.history)
+            if not convs:
+                raise ValueError(f"Set conv_layers for a history of {self.history} steps.")
+            self.history_token = HistoryEncoder(self.obs_dim, self.history, convs, tcn_width, d_model)
         self.readout_token = nn.Parameter(torch.randn(1, 1, d_model) * 0.02)
         layer = nn.TransformerEncoderLayer(
             d_model, num_heads, ff_dim, dropout=0.0, activation="gelu", batch_first=True, norm_first=True
@@ -80,19 +117,32 @@ class MAPModel(MLPModel):
         self.norm = nn.LayerNorm(d_model)
 
     def _get_obs_dim(self, obs: TensorDict, obs_groups: dict[str, list[str]], obs_set: str) -> tuple[list[str], int]:
-        """The parent normalizes and concatenates the flat groups only."""
+        """The parent normalizes and concatenates the non-visual groups only."""
         flat = [g for g in obs_groups[obs_set] if g not in self.visual_groups]
+        steps = {int(obs[g].shape[1]) if obs[g].dim() == 3 else 1 for g in flat}
+        if len(steps) != 1:
+            raise ValueError(f"Non-visual groups must share one history length: {[tuple(obs[g].shape) for g in flat]}")
+        self.history = steps.pop()
         return flat, sum(int(obs[g].shape[-1]) for g in flat)
 
     def _get_latent_dim(self) -> int:
         return self.d_model
 
+    def update_normalization(self, obs: TensorDict) -> None:
+        if self.obs_normalization:
+            state = torch.cat([obs[g] for g in self.obs_groups], dim=-1)
+            self.obs_normalizer.update(state.reshape(-1, state.shape[-1]))  # type: ignore
+
     def get_latent(
         self, obs: TensorDict, masks: torch.Tensor | None = None, hidden_state: HiddenState = None
     ) -> torch.Tensor:
-        state = self.state_token(super().get_latent(obs, masks, hidden_state)).unsqueeze(1)
+        state = super().get_latent(obs, masks, hidden_state)  # (batch, channels) or (batch, steps, channels)
+        newest = state[:, -1] if state.dim() == 3 else state
+        tokens = [self.state_token(newest).unsqueeze(1)]
+        if self.history_token is not None:
+            tokens.append(self.history_token(state).unsqueeze(1))
         patches = torch.cat([obs[g] for g in self.visual_groups], dim=1).float()
         batch, cameras = patches.shape[:2]
         pooled = self.pool(patches.flatten(0, 1)).unflatten(0, (batch, cameras)) + self.camera_embedding
-        tokens = torch.cat([self.readout_token.expand(batch, -1, -1), state, pooled.flatten(1, 2)], dim=1)
+        tokens = torch.cat([self.readout_token.expand(batch, -1, -1), *tokens, pooled.flatten(1, 2)], dim=1)
         return self.norm(self.transformer(tokens))[:, 0]
