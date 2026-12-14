@@ -25,6 +25,7 @@ parser.add_argument("--seed", type=int, default=42)
 parser.add_argument("--distributed", action="store_true", help="Use torchrun rank-local devices")
 parser.add_argument("--logger", choices=("tensorboard", "wandb"), default="tensorboard", help="Training logger")
 parser.add_argument("--max_iterations", type=int, default=15000)
+parser.add_argument("--num_mini_batches", type=int, help="PPO minibatches per epoch; raise with --num_envs")
 parser.add_argument("--buffer_size", type=int, default=32768)
 parser.add_argument("--reset_bank", type=Path)
 parser.add_argument("--collect_only", action="store_true")
@@ -129,6 +130,8 @@ def main(cfg):
         agent = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
         agent.seed = args.seed
         agent.logger = args.logger
+        if args.num_mini_batches:
+            agent.algorithm.num_mini_batches = args.num_mini_batches
         agent.save_interval = min(args.save_interval, args.max_iterations)
         dump_yaml(str(rank_output / "agent.yaml"), agent)
         runner = AtomicOnPolicyRunner(
