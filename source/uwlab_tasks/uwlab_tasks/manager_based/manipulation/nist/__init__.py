@@ -34,7 +34,7 @@ gym.register(
     disable_env_checker=True,
     kwargs={
         "env_cfg_entry_point": f"{__name__}.rectangular_peg_pomdp_env_cfg:NISTRectangularPeg16PomdpEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:NISTSim2RealPPORunnerCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:NISTPomdpPPORunnerCfg",
     },
 )
 

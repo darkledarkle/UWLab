@@ -70,3 +70,15 @@ class NISTSim2RealPPORunnerCfg(RslRlOnPolicyRunnerCfg):
         desired_kl=0.01,
         max_grad_norm=1.0,
     )
+
+
+@configclass
+class NISTPomdpPPORunnerCfg(NISTSim2RealPPORunnerCfg):
+    """PPO timing for the 20 Hz task, following AlphaNIST (25 Hz): short rollouts that lean on the critic."""
+
+    num_steps_per_env = 32  # 1.6 s of experience per update
+    experiment_name = "nist_pomdp"
+    wandb_project = "nist_pomdp"
+
+    # gamma keeps the 10 Hz horizon in seconds (0.99 per 0.1 s); lam is AlphaNIST's.
+    algorithm = NISTSim2RealPPORunnerCfg().algorithm.replace(gamma=0.995, lam=0.90)
