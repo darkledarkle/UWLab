@@ -63,7 +63,7 @@ def occlude(
     area_fraction: torch.Tensor,
     generator: torch.Generator | None = None,
     max_shapes: int = 32,
-    shape_area_range: tuple[float, float] = (0.10, 0.35),
+    shape_area_range: tuple[float, float] = (0.20, 0.50),
     min_shape_area: float = 0.01,
     mask_size: int = 56,
 ) -> torch.Tensor:
