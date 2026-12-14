@@ -105,7 +105,7 @@ class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
     privileged point cloud."""
 
     obs_groups = {
-        "actor": ["actor_history", "dino"],
+        "actor": ["actor_history", "frame_pose", "dino"],
         "critic": ["proprio", "pointcloud"],
     }
     actor = RslRlMAPModelCfg(

@@ -97,21 +97,30 @@ class PomdpRGBObservationsCfg(PomdpObservationsCfg):
 
     @configclass
     class ActorHistoryCfg(PomdpObservationsCfg.ProprioCfg):
-        """Everything the actor may know apart from the images, over the last ``ACTOR_HISTORY_STEPS`` steps.
-
-        Previous actions, joint positions, hand pose, wrist force and torque, and the hand pose when each camera's
-        current frame was taken. Defined after ``dino`` so the snapshot reads this step's camera state.
-        """
-
-        snapshot = ObsTerm(func=v2_mdp.camera_snapshot_pose)
+        """Previous actions, joint positions, hand pose and wrist force/torque over the last ``ACTOR_HISTORY_STEPS``."""
 
         def __post_init__(self) -> None:
             super().__post_init__()
             self.history_length = ACTOR_HISTORY_STEPS
             self.flatten_history_dim = False  # (N, steps, channels), oldest first
 
+    @configclass
+    class FramePoseCfg(ObsGroup):
+        """Hand pose when each camera's current frame was taken, for the current step only.
+
+        Kept out of the history on purpose: a record of when frames arrived would let the policy time a frozen
+        camera's return and wait for it. Defined after ``dino`` so it reads this step's camera state.
+        """
+
+        snapshot = ObsTerm(func=v2_mdp.camera_snapshot_pose)
+
+        def __post_init__(self) -> None:
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     dino: DinoCfg = DinoCfg()
     actor_history: ActorHistoryCfg = ActorHistoryCfg()
+    frame_pose: FramePoseCfg = FramePoseCfg()
 
 
 @configclass
