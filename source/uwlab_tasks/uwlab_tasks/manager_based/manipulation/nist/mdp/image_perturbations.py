@@ -35,24 +35,42 @@ def gaussian_noise(image: torch.Tensor, std: torch.Tensor, generator: torch.Gene
     return (image + noise * std[:, None, None, None]).clamp(0.0, 1.0)
 
 
+def blur_and_noise(
+    image: torch.Tensor, sigma_px: torch.Tensor, noise_std: torch.Tensor, generator: torch.Generator | None = None
+) -> torch.Tensor:
+    """Blur, then add sensor noise: the combined "soft and grainy" degradation."""
+    return gaussian_noise(gaussian_blur(image, sigma_px), noise_std, generator)
+
+
 def occlude(
     image: torch.Tensor,
     area_fraction: torch.Tensor,
     generator: torch.Generator | None = None,
-    aspect_range: tuple[float, float] = (0.5, 2.0),
+    num_rectangles: int = 3,
+    mask_size: int = 56,
 ) -> torch.Tensor:
-    """Cover one random rectangle of ``area_fraction`` of each image with a random flat colour."""
+    """Cover exactly ``area_fraction`` of each image with a random blocky shape of one random flat colour.
+
+    The shape is the union of ``num_rectangles`` rectangles with random centres, sizes, aspect ratios and
+    rotations, grown or shrunk together until it covers the requested share. The mask is built at ``mask_size``
+    and upsampled, so its edges fall on a coarse grid.
+    """
     n, _, h, w = image.shape
-    rand = lambda *shape: torch.rand(*shape, device=image.device, dtype=image.dtype, generator=generator)  # noqa: E731
-    lo, hi = aspect_range
-    aspect = lo * (hi / lo) ** rand(n)
-    half_w = (0.5 * (area_fraction * aspect).sqrt()).clamp(max=0.5)
-    half_h = (0.5 * area_fraction / (2 * half_w).clamp_min(1e-6)).clamp(max=0.5)
-    cx = half_w + rand(n) * (1 - 2 * half_w)
-    cy = half_h + rand(n) * (1 - 2 * half_h)
-    ys = (torch.arange(h, device=image.device, dtype=image.dtype) + 0.5) / h
-    xs = (torch.arange(w, device=image.device, dtype=image.dtype) + 0.5) / w
-    inside = ((ys[None, :, None] - cy[:, None, None]).abs() < half_h[:, None, None]) & (
-        (xs[None, None, :] - cx[:, None, None]).abs() < half_w[:, None, None]
-    )
-    return torch.where(inside[:, None], rand(n, 3)[:, :, None, None], image)
+    dev, dt = image.device, image.dtype
+    rand = lambda *shape: torch.rand(*shape, device=dev, dtype=dt, generator=generator)  # noqa: E731
+    k = num_rectangles
+    centre = rand(n, k, 2)
+    half = 0.5 * (0.3 + 0.7 * rand(n, k, 1)) * torch.cat([a := 0.4 + 1.2 * rand(n, k, 1), 1.6 - a], dim=-1)
+    angle = rand(n, k) * torch.pi
+    grid = (torch.arange(mask_size, device=dev, dtype=dt) + 0.5) / mask_size
+    xy = torch.stack(torch.meshgrid(grid, grid, indexing="xy"), dim=-1).reshape(1, 1, -1, 2) - centre[:, :, None]
+    cos, sin = angle.cos()[..., None], angle.sin()[..., None]
+    u = (xy[..., 0] * cos + xy[..., 1] * sin).abs() / half[..., :1]
+    v = (-xy[..., 0] * sin + xy[..., 1] * cos).abs() / half[..., 1:]
+    # Smallest common scale at which some rectangle reaches the pixel; thresholding it grows the whole shape.
+    score = torch.maximum(u, v).amin(dim=1)
+    count = (area_fraction.clamp(0, 1) * score.shape[1]).round().long()
+    cutoff = torch.cat([score.new_zeros(n, 1), score.sort(dim=1).values], dim=1).gather(1, count[:, None])
+    mask = (score <= cutoff).reshape(n, 1, mask_size, mask_size) & (count > 0)[:, None, None, None]
+    mask = F.interpolate(mask.to(dt), size=(h, w), mode="nearest") > 0.5
+    return torch.where(mask, rand(n, 3)[:, :, None, None], image)
