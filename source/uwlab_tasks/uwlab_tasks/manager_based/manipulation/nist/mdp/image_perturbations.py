@@ -58,24 +58,25 @@ def split_occlusion(
     return torch.stack([first, total - first], dim=-1)
 
 
-def occlude(
-    image: torch.Tensor,
+def occlusion_layout(
     area_fraction: torch.Tensor,
     generator: torch.Generator | None = None,
     max_shapes: int = 32,
     shape_area_range: tuple[float, float] = (0.20, 0.50),
     min_shape_area: float = 0.01,
     mask_size: int = 56,
-) -> torch.Tensor:
-    """Drop random circles and rectangles, each its own flat colour, until ``area_fraction`` of the image is covered.
+) -> tuple[torch.Tensor, torch.Tensor]:
+    """Random circles and rectangles, each its own flat colour, added until ``area_fraction`` is covered.
+
+    Returns the covered mask ``(N, mask_size, mask_size)`` and its colours ``(N, 3, mask_size, mask_size)``, to be
+    kept for an episode and pasted on every frame with :func:`apply_occlusion`.
 
     Each new shape is a circle or a rotated rectangle (even odds) of random size and position, no larger than the
     area still missing, so coverage approaches the target from below. Overlaps and parts outside the frame add less
     than their area, which is why several shapes are needed. Filling stops once less than ``min_shape_area`` is
-    missing, so coverage can end up to that much short and no specks are added. The mask is built at ``mask_size`` and upsampled.
+    missing, so coverage can end up to that much short and no specks are added.
     """
-    n, _, h, w = image.shape
-    dev, dt = image.device, image.dtype
+    n, dev, dt = area_fraction.shape[0], area_fraction.device, area_fraction.dtype
     rand = lambda *shape: torch.rand(*shape, device=dev, dtype=dt, generator=generator)  # noqa: E731
     grid = (torch.arange(mask_size, device=dev, dtype=dt) + 0.5) / mask_size
     gx, gy = grid[None, None, :], grid[None, :, None]
@@ -97,7 +98,16 @@ def occlude(
         owner = torch.where(shape & (owner < 0), index, owner)
     colours = rand(n, max_shapes, 3)
     paint = colours.gather(1, owner.clamp_min(0).reshape(n, -1, 1).expand(-1, -1, 3))
-    paint = paint.reshape(n, mask_size, mask_size, 3).permute(0, 3, 1, 2)
-    paint = F.interpolate(paint, size=(h, w), mode="nearest")
-    mask = F.interpolate((owner >= 0).to(dt)[:, None], size=(h, w), mode="nearest") > 0.5
-    return torch.where(mask, paint, image)
+    return owner >= 0, paint.reshape(n, mask_size, mask_size, 3).permute(0, 3, 1, 2)
+
+
+def apply_occlusion(image: torch.Tensor, mask: torch.Tensor, paint: torch.Tensor) -> torch.Tensor:
+    """Paste an :func:`occlusion_layout` onto ``(N, 3, H, W)`` images."""
+    size = image.shape[-2:]
+    covered = F.interpolate(mask[:, None].to(image.dtype), size=size, mode="nearest") > 0.5
+    return torch.where(covered, F.interpolate(paint.to(image.dtype), size=size, mode="nearest"), image)
+
+
+def occlude(image: torch.Tensor, area_fraction: torch.Tensor, generator: torch.Generator | None = None, **layout):
+    """Draw a fresh :func:`occlusion_layout` and paste it on ``image``."""
+    return apply_occlusion(image, *occlusion_layout(area_fraction, generator, **layout))
