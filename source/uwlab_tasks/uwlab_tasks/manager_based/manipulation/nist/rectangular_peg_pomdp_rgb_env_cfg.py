@@ -35,16 +35,16 @@ ray-traced look, about 250 env steps/s on one GPU."""
 
 
 # Solid colours for the Warp cameras, redrawn on every reset: (dark RGB, bright RGB, tint) per surface. Brightness is
-# drawn between dark and bright and each channel then moves by up to tint. The mat and curtains are black in the
-# scene and stay dark; the peg varies most because its real colour depends on the part.
+# drawn between dark and bright and each channel then moves by up to tint. Kept narrow around the real setup: black
+# mat and curtains, a grey-to-white acrylic board, a bare-metal peg.
 WARP_COLOR_RANGES = {
-    r"Table/visuals/vention_mat": ((0.0, 0.0, 0.0), (0.20, 0.20, 0.20), 0.03),
-    r"Table/visuals/vention_metal": ((0.0, 0.15, 0.20), (0.10, 0.35, 0.40), 0.05),
-    r"Curtain(Left|Back|Right)/geometry": ((0.0, 0.0, 0.0), (0.15, 0.15, 0.15), 0.03),
-    r"NistBoard/visuals": ((0.45, 0.45, 0.45), (0.90, 0.90, 0.90), 0.05),
-    r"RectangularPeg16MM/.*/visuals": ((0.25, 0.25, 0.25), (0.95, 0.95, 0.95), 0.30),
-    r"Robot/(left|right)_inner_finger/visuals": ((0.05, 0.05, 0.05), (0.60, 0.60, 0.60), 0.05),
-    r"Robot/robotiq_base_link/visuals/D415_to_Robotiq_Mount": ((0.05, 0.05, 0.05), (0.50, 0.50, 0.50), 0.05),
+    r"Table/visuals/vention_mat": ((0.02, 0.02, 0.02), (0.12, 0.12, 0.12), 0.01),
+    r"Table/visuals/vention_metal": ((0.0, 0.20, 0.25), (0.05, 0.28, 0.33), 0.02),
+    r"Curtain(Left|Back|Right)/geometry": ((0.02, 0.02, 0.02), (0.10, 0.10, 0.10), 0.01),
+    r"NistBoard/visuals": ((0.60, 0.60, 0.60), (0.95, 0.95, 0.95), 0.02),
+    r"RectangularPeg16MM/.*/visuals": ((0.55, 0.55, 0.57), (0.85, 0.85, 0.87), 0.02),
+    r"Robot/(left|right)_inner_finger/visuals": ((0.10, 0.10, 0.10), (0.30, 0.30, 0.30), 0.02),
+    r"Robot/robotiq_base_link/visuals/D415_to_Robotiq_Mount": ((0.10, 0.10, 0.10), (0.30, 0.30, 0.30), 0.02),
 }
 
 
