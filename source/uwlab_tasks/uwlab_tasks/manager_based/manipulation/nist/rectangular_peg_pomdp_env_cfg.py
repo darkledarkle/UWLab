@@ -52,7 +52,7 @@ RANDOM_PEG_RANGE = {
 # Hand pose in the peg's grasp frame (z along the peg away from its tip, y across the pads, x along the pad width).
 RANDOM_HAND_RANGE = {
     "x": (-0.005, 0.005),
-    "z": (-0.025, 0.005),  # from the nominal grasp toward the middle of the peg
+    "z": (-0.005, 0.005),  # deeper than 5 mm puts the peg's top end into the finger linkage
     "pitch": (-0.5, 0.5),  # peg tilted between the pads
 }
 
