@@ -63,14 +63,16 @@ def occlude(
     area_fraction: torch.Tensor,
     generator: torch.Generator | None = None,
     max_shapes: int = 32,
-    shape_area_range: tuple[float, float] = (0.02, 0.15),
+    shape_area_range: tuple[float, float] = (0.10, 0.35),
+    min_shape_area: float = 0.01,
     mask_size: int = 56,
 ) -> torch.Tensor:
     """Drop random circles and rectangles, each its own flat colour, until ``area_fraction`` of the image is covered.
 
     Each new shape is a circle or a rotated rectangle (even odds) of random size and position, no larger than the
     area still missing, so coverage approaches the target from below. Overlaps and parts outside the frame add less
-    than their area, which is why several shapes are needed. The mask is built at ``mask_size`` and upsampled.
+    than their area, which is why several shapes are needed. Filling stops once less than ``min_shape_area`` is
+    missing, so coverage can end up to that much short and no specks are added. The mask is built at ``mask_size`` and upsampled.
     """
     n, _, h, w = image.shape
     dev, dt = image.device, image.dtype
@@ -91,7 +93,7 @@ def occlude(
         rectangle = ((x * cos + y * sin).abs() < half_w[:, None, None]) & (
             (-x * sin + y * cos).abs() < half_h[:, None, None]
         )
-        shape = torch.where((rand(n) < 0.5)[:, None, None], circle, rectangle) & (missing > 0)[:, None, None]
+        shape = torch.where((rand(n) < 0.5)[:, None, None], circle, rectangle) & (missing >= min_shape_area)[:, None, None]
         owner = torch.where(shape & (owner < 0), index, owner)
     colours = rand(n, max_shapes, 3)
     paint = colours.gather(1, owner.clamp_min(0).reshape(n, -1, 1).expand(-1, -1, 3))
