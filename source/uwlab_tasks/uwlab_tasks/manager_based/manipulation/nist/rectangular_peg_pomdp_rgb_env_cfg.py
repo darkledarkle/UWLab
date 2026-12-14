@@ -1,0 +1,89 @@
+# Copyright (c) 2024-2026, The UW Lab Project Developers. (https://github.com/uw-lab/UWLab/blob/main/CONTRIBUTORS.md).
+# All Rights Reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""The POMDP rectangular peg task with the side and wrist RGB cameras.
+
+Same physics, resets, rewards and state observations as the POMDP task; this adds the two calibrated cameras, the
+workspace curtains, visual randomization and a DINOv3 patch-feature observation group.
+"""
+
+from isaaclab.managers import ObservationGroupCfg as ObsGroup
+from isaaclab.managers import ObservationTermCfg as ObsTerm
+from isaaclab.managers import SceneEntityCfg
+from isaaclab.utils import configclass
+from isaaclab_newton.renderers import NewtonWarpRendererCfg
+
+from uwlab_tasks.manager_based.manipulation.rgb_dagger_env_cfg import use_ovrtx
+
+from . import mdp as v2_mdp
+from .rectangular_peg_env_cfg import NISTRectangularPeg16SceneCfg
+from .rectangular_peg_pomdp_env_cfg import (
+    NISTRectangularPeg16PomdpEnvCfg,
+    PomdpObservationsCfg,
+    RectangularPeg16PomdpEventsCfg,
+)
+from .rgb_dagger_cfg import NISTRGBDAggerSceneCfg, NISTVisualDREventsCfg
+
+RENDERER = "newton_warp"
+"""``"newton_warp"``: Warp ray caster on the physics arrays, fast enough for PPO on images. ``"ovrtx"``: PR 51's
+ray-traced look, about 250 env steps/s on one GPU."""
+
+
+def _use_newton_warp(camera) -> None:
+    camera.renderer_cfg = NewtonWarpRendererCfg(enable_shadows=True, enable_backface_culling=True)
+    camera.update_latest_camera_pose = True  # the wrist camera follows the gripper
+
+
+DINO_IMAGE_SIZE = 128
+"""Square render size [px]: an 8 x 8 grid of 16 px patches per camera."""
+
+
+@configclass
+class PomdpRGBObservationsCfg(PomdpObservationsCfg):
+    """State groups of the POMDP task plus frozen DINOv3 patch features of both cameras."""
+
+    @configclass
+    class DinoCfg(ObsGroup):
+        features = ObsTerm(
+            func=v2_mdp.dino_patch_features,
+            params={"sensor_cfgs": [SceneEntityCfg("side_camera"), SceneEntityCfg("wrist_camera")]},
+        )
+
+        def __post_init__(self) -> None:
+            self.enable_corruption = False
+            self.concatenate_terms = True  # one term: stays (N, cameras, patches, features)
+
+    dino: DinoCfg = DinoCfg()
+
+
+@configclass
+class RectangularPeg16PomdpRGBSceneCfg(NISTRGBDAggerSceneCfg, NISTRectangularPeg16SceneCfg):
+    """Task board scene plus the cameras and curtains."""
+
+
+@configclass
+class RectangularPeg16PomdpRGBEventsCfg(NISTVisualDREventsCfg, RectangularPeg16PomdpEventsCfg):
+    """POMDP resets and physics randomization plus looks, sky light and camera-mount randomization."""
+
+
+@configclass
+class NISTRectangularPeg16PomdpRGBEnvCfg(NISTRectangularPeg16PomdpEnvCfg):
+    scene: RectangularPeg16PomdpRGBSceneCfg = RectangularPeg16PomdpRGBSceneCfg(num_envs=128, env_spacing=2.0)
+    observations: PomdpRGBObservationsCfg = PomdpRGBObservationsCfg()
+    events: RectangularPeg16PomdpRGBEventsCfg = RectangularPeg16PomdpRGBEventsCfg()
+    num_rerenders_on_reset: int = 1
+
+    def __post_init__(self) -> None:
+        super().__post_init__()
+        for name in ("side_camera", "wrist_camera"):
+            camera = getattr(self.scene, name)
+            camera.height = camera.width = DINO_IMAGE_SIZE
+            if RENDERER != "newton_warp":
+                use_ovrtx(camera)
+                continue
+            _use_newton_warp(camera)
+            # Newton Warp shares one ray field across envs: keep the mount jitter, fix the focal length.
+            focal = float(camera.spawn.focal_length)
+            getattr(self.events, f"randomize_{name}_mount").params["focal_length_range"] = (focal, focal)

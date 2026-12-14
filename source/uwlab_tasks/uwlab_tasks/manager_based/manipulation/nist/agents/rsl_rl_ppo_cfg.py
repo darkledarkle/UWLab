@@ -82,3 +82,33 @@ class NISTPomdpPPORunnerCfg(NISTSim2RealPPORunnerCfg):
 
     # gamma keeps the 10 Hz horizon in seconds (0.99 per 0.1 s); lam is AlphaNIST's.
     algorithm = NISTSim2RealPPORunnerCfg().algorithm.replace(gamma=0.995, lam=0.90)
+
+
+@configclass
+class RslRlMAPModelCfg(RslRlMLPModelCfg):
+    """Attention pooling of patch-feature groups plus a small transformer; see :class:`uwlab_rl.rsl_rl.map_model.MAPModel`."""
+
+    class_name: str = "uwlab_rl.rsl_rl.map_model:MAPModel"
+    visual_groups: list[str] = ["dino"]
+    d_model: int = 64
+    num_queries: int = 4
+    num_heads: int = 4
+    num_layers: int = 3
+    ff_dim: int = 256
+
+
+@configclass
+class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
+    """The actor sees DINO patch features and proprioception; the critic keeps the privileged point cloud."""
+
+    obs_groups = {
+        "actor": ["proprio", "dino"],
+        "critic": ["proprio", "pointcloud"],
+    }
+    actor = RslRlMAPModelCfg(
+        distribution_cfg=NISTSim2RealPPORunnerCfg().actor.distribution_cfg,
+        obs_normalization=True,
+        hidden_dims=[64],
+        activation="elu",
+    )
+
