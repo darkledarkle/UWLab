@@ -5,13 +5,15 @@
 
 """Rectangular-peg insertion variant for the partial-observability (POMDP) study."""
 
+import math
+
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
 
 from . import mdp as v2_mdp
 from .assembly_keypoints import RECTANGULAR_PEG_16MM, RECTANGULAR_PEG_16MM_BOARD
-from .env_cfg import _UR7E_ARM_JOINTS, _UR7E_EE_BODY, GRIPPER_GRASP_OFFSET
+from .env_cfg import _UR7E_ARM_JOINTS, _UR7E_EE_BODY, GRIPPER_GRASP_OFFSET, ROD_AIR_RANGE
 from .factory_profiles import RECTANGULAR_PEG_16MM_PROFILE
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg, RectangularPeg16EventsCfg
 from .task_board_env_cfg import make_task_board_reset_positioning
@@ -29,6 +31,22 @@ GRASP_START_THETA = RECTANGULAR_PEG_16MM.grasp_touch_theta_newton - GRASP_CLEARA
 
 # Families that place the peg first and then bring the hand to it.
 HAND_TO_PEG_FAMILIES = ("grasp_asset_in_air", "start_assembled")
+
+# start_random: reorientation starts. The peg is low over the board area at any orientation and sits crooked in the hand.
+RANDOM_PEG_RANGE = {
+    "x": ROD_AIR_RANGE["x"],
+    "y": ROD_AIR_RANGE["y"],
+    "z": (0.015, 0.15),
+    "roll": (-math.pi / 2, math.pi / 2),
+    "pitch": (-math.pi / 2, math.pi / 2),
+    "yaw": (-math.pi, math.pi),
+}
+# Hand pose in the peg's grasp frame (z along the peg away from its tip, y across the pads, x along the pad width).
+RANDOM_HAND_RANGE = {
+    "x": (-0.005, 0.005),
+    "z": (-0.025, 0.005),  # from the nominal grasp toward the middle of the peg
+    "pitch": (-0.5, 0.5),  # peg tilted between the pads
+}
 
 
 def _make_reset_positioning() -> EventTerm:
@@ -56,6 +74,22 @@ def _make_reset_positioning() -> EventTerm:
                 "ik_iterations": 25,
             },
         )
+    hand_on_peg = strategies["grasp_asset_in_air"][1]
+    strategies["start_random"] = [
+        EventTerm(
+            func=v2_mdp.reset_object_pose_uniform,
+            mode="reset",
+            params={
+                "asset_cfg": SceneEntityCfg("rod"),
+                "support_cfg": SceneEntityCfg("ur5_metal_support"),
+                "pose_range": RANDOM_PEG_RANGE,
+                "bottom_offset": (0.0, 0.0, 0.0),
+                "symmetry_id": RECTANGULAR_PEG_16MM.symmetry_id,
+            },
+        ),
+        hand_on_peg.replace(params={**hand_on_peg.params, "pose_range": RANDOM_HAND_RANGE}),
+        strategies["grasp_asset_in_air"][2],
+    ]
     return term
 
 
