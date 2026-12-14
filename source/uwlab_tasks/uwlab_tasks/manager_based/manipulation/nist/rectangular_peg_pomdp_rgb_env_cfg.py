@@ -56,7 +56,7 @@ def _use_newton_warp(camera) -> None:
 ACTOR_HISTORY_STEPS = 48  # 2.4 s at 20 Hz
 # Per-episode, per-camera exposure: brightness gain range and the most each colour channel moves on top of it.
 EXPOSURE = {"gain": (0.85, 1.15), "tint": 0.03}
-DINO_IMAGE_SIZE = 224
+DINO_IMAGE_SIZE = 192  # 12 x 12 patches per camera
 """Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
 # Blur + noise levels (blur width [px] at 224 px, noise std on a 0-1 image scale), drawn uniformly per episode.
