@@ -61,7 +61,7 @@ RANDOM_HAND_RANGE = {
 }
 
 # start_pickup: the peg is dropped over the board area and left where it comes to rest, on the board or the table.
-PICKUP_UPRIGHT_FRACTION = 0.25  # share stood up on its tip where it came to rest
+PICKUP_UPRIGHT_FRACTION = 0.0  # every pickup start leaves the peg lying where it came to rest
 PICKUP_DROP_RANGE = {
     "x": ROD_AIR_RANGE["x"],
     "y": ROD_AIR_RANGE["y"],
