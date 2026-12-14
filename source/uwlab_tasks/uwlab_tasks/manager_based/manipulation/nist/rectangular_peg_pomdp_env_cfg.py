@@ -18,6 +18,9 @@ from .task_board_env_cfg import make_task_board_reset_positioning
 
 FULL_GRAVITY = (0.0, 0.0, -9.81)  # [m/s^2]
 SGS_TARGET = 0.66
+
+# Policy rate. Physics stays at 100 Hz; the policy acts every CONTROL_DECIMATION ticks (the published recipe uses 10).
+CONTROL_DECIMATION = 5  # 20 Hz
 # Robotiq driver angle [rad] the fingers open past the calibrated touch angle (larger angle = more closed).
 # Estimated as about 0.8 mm of total pad clearance; not yet measured in simulation.
 GRASP_CLEARANCE_THETA = 0.008
@@ -76,3 +79,10 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.events.variable_gravity.params["gravity_distribution_params"] = (FULL_GRAVITY, FULL_GRAVITY)
         # Sample reset states whose success rate is near this value most often.
         self.events.reset_positioning.params["sgs_target"] = SGS_TARGET
+        # 20 Hz policy. The reward manager multiplies every weight by the policy step, so per-second penalties are
+        # unchanged; the two one-off terms (success, failure) are scaled back up to pay what they pay at 10 Hz.
+        per_step = self.decimation / CONTROL_DECIMATION
+        self.decimation = CONTROL_DECIMATION
+        self.sim.render_interval = CONTROL_DECIMATION
+        self.rewards.success_reward.weight *= per_step
+        self.rewards.fail.weight *= per_step
