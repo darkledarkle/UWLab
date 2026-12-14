@@ -42,11 +42,27 @@ def blur_and_noise(
     return gaussian_noise(gaussian_blur(image, sigma_px), noise_std, generator)
 
 
+def split_occlusion(
+    total: torch.Tensor, cameras: int = 2, max_share: float = 0.9, generator: torch.Generator | None = None
+) -> torch.Tensor:
+    """Split each environment's occlusion budget ``total`` between two cameras at random.
+
+    Returns ``(N, 2)`` covered shares that sum to ``total`` (itself capped at ``2 * max_share``), each at most
+    ``max_share``: one draw leaves the side view nearly clear and hides the wrist view, the next the reverse.
+    """
+    if cameras != 2:
+        raise NotImplementedError("The occlusion budget is split between exactly two cameras.")
+    total = total.clamp(0.0, 2 * max_share)
+    low, high = (total - max_share).clamp_min(0.0), total.clamp(max=max_share)
+    first = low + (high - low) * torch.rand(total.shape, device=total.device, dtype=total.dtype, generator=generator)
+    return torch.stack([first, total - first], dim=-1)
+
+
 def occlude(
     image: torch.Tensor,
     area_fraction: torch.Tensor,
     generator: torch.Generator | None = None,
-    max_shapes: int = 24,
+    max_shapes: int = 32,
     shape_area_range: tuple[float, float] = (0.02, 0.15),
     mask_size: int = 56,
 ) -> torch.Tensor:
