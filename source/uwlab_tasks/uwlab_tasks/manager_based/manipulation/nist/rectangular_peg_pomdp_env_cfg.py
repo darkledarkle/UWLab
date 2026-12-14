@@ -32,6 +32,7 @@ SGS_TARGET = 0.66
 
 # Policy rate. Physics stays at 100 Hz; the policy acts every CONTROL_DECIMATION ticks (the published recipe uses 10).
 CONTROL_DECIMATION = 5  # 20 Hz
+EPISODE_LENGTH_S = 14.0  # as AlphaNIST; the published task runs 16 s
 # Robotiq driver angle [rad] the closed-start families begin at: the calibrated angle where the pads touch the peg.
 GRASP_START_THETA = RECTANGULAR_PEG_16MM.grasp_touch_theta_newton
 
@@ -228,6 +229,7 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         # unchanged; the two one-off terms (success, failure) are scaled back up to pay what they pay at 10 Hz.
         per_step = self.decimation / CONTROL_DECIMATION
         self.decimation = CONTROL_DECIMATION
+        self.episode_length_s = EPISODE_LENGTH_S
         self.sim.render_interval = CONTROL_DECIMATION
         self.rewards.success_reward.weight *= per_step
         self.rewards.fail.weight *= per_step
