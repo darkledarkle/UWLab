@@ -85,7 +85,8 @@ def main(cfg):
             if not bank.is_file():
                 raise FileNotFoundError(bank)
             metadata = json.loads(bank.with_suffix(bank.suffix + ".json").read_text())
-            if metadata["task"] != args.task:
+            bank_task = gym.spec(args.task).kwargs.get("reset_bank_task", args.task)
+            if metadata["task"] not in (args.task, bank_task):
                 raise ValueError(f"Reset bank is for {metadata['task']}, not {args.task}")
             if metadata["sha256"] != hashlib.sha256(bank.read_bytes()).hexdigest():
                 raise ValueError("Reset bank checksum does not match its manifest")

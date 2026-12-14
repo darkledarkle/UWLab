@@ -45,6 +45,7 @@ gym.register(
     kwargs={
         "env_cfg_entry_point": f"{__name__}.rectangular_peg_pomdp_rgb_env_cfg:NISTRectangularPeg16PomdpRGBEnvCfg",
         "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:NISTPomdpRGBPPORunnerCfg",
+        "reset_bank_task": "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-v0",  # same resets and physics
     },
 )
 
