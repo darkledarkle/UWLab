@@ -99,10 +99,11 @@ class RslRlMAPModelCfg(RslRlMLPModelCfg):
 
 @configclass
 class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
-    """The actor sees DINO patch features and proprioception; the critic keeps the privileged point cloud."""
+    """The actor sees DINO patch features, proprioception and the hand pose at each camera's last live frame; the
+    critic keeps the privileged point cloud."""
 
     obs_groups = {
-        "actor": ["proprio", "dino"],
+        "actor": ["proprio", "frame_pose", "dino"],
         "critic": ["proprio", "pointcloud"],
     }
     actor = RslRlMAPModelCfg(

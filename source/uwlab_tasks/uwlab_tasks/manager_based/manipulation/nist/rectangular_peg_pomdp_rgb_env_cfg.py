@@ -17,6 +17,8 @@ from isaaclab_newton.renderers import NewtonWarpRendererCfg
 
 from uwlab_tasks.manager_based.manipulation.rgb_dagger_env_cfg import use_ovrtx
 
+from uwlab_tasks.manager_based.manipulation.omnireset import mdp as omnireset_mdp
+
 from . import mdp as v2_mdp
 from .rectangular_peg_env_cfg import NISTRectangularPeg16SceneCfg
 from .rectangular_peg_pomdp_env_cfg import (
@@ -47,6 +49,25 @@ BLUR_NOISE_LEVELS = {
 # Occlusion levels: share of the image covered, summed over the side and wrist cameras and split at random per
 # episode, so one view is usually much clearer than the other.
 OCCLUSION_TOTALS = {"easy": 0.60, "hard": 1.00}
+# Intermittent frames: each camera, on its own schedule, alternates live stretches with frozen stretches [s] that hold
+# its last frame. With ``never_return_prob`` one camera freezes at a random time and stays frozen.
+INTERMITTENT_LEVELS = {
+    "easy": {"frozen_s": (0.5, 2.0), "live_s": (0.5, 2.0), "never_return_prob": 0.0},
+    "hard": {"frozen_s": (1.0, 4.0), "live_s": (0.5, 1.0), "never_return_prob": 0.15},
+}
+# Share of episodes per degradation config; an environment keeps its config for the whole episode.
+DEGRADATION_WEIGHTS = {name: 1.0 for name in v2_mdp.vision_degradation.CONFIGS}
+
+
+def _hand_pose() -> ObsTerm:
+    return ObsTerm(
+        func=omnireset_mdp.target_asset_pose_in_root_asset_frame,
+        params={
+            "target_asset_cfg": SceneEntityCfg("robot", body_names="wrist_3_link"),
+            "root_asset_cfg": SceneEntityCfg("robot"),
+            "rotation_repr": "axis_angle",
+        },
+    )
 
 
 @configclass
@@ -57,14 +78,34 @@ class PomdpRGBObservationsCfg(PomdpObservationsCfg):
     class DinoCfg(ObsGroup):
         features = ObsTerm(
             func=v2_mdp.dino_patch_features,
-            params={"sensor_cfgs": [SceneEntityCfg("side_camera"), SceneEntityCfg("wrist_camera")]},
+            params={
+                "sensor_cfgs": [SceneEntityCfg("side_camera"), SceneEntityCfg("wrist_camera")],
+                "degradation": {
+                    "weights": DEGRADATION_WEIGHTS,
+                    "blur_noise": BLUR_NOISE_LEVELS,
+                    "occlusion": OCCLUSION_TOTALS,
+                    "intermittent": INTERMITTENT_LEVELS,
+                },
+                "pose_term": _hand_pose(),
+            },
         )
 
         def __post_init__(self) -> None:
             self.enable_corruption = False
             self.concatenate_terms = True  # one term: stays (N, cameras, patches, features)
 
+    @configclass
+    class FramePoseCfg(ObsGroup):
+        """Hand pose when each camera's current frame was taken. After ``dino`` so it reads this step's state."""
+
+        snapshot = ObsTerm(func=v2_mdp.camera_snapshot_pose)
+
+        def __post_init__(self) -> None:
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     dino: DinoCfg = DinoCfg()
+    frame_pose: FramePoseCfg = FramePoseCfg()
 
 
 @configclass
