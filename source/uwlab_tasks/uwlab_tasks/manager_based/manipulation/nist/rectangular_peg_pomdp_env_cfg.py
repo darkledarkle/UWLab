@@ -58,14 +58,16 @@ GRASP_KEYPOINT_SHARES = {
     "start_random": {"end": 1 / 3, "wide_face": 1 / 3, "narrow_face": 1 / 3},
 }
 
-# start_random: reorientation starts. The peg is low over the board area at any orientation and sits crooked in the hand.
+# Furthest the peg leans from tip-down in the two in-air families [rad]. It leans so the grasped keypoint is on top.
+IN_AIR_MAX_TILT = math.radians(45.0)
+RANDOM_MAX_TILT = math.radians(70.0)
+# grasp_asset_in_air: where the peg's tip goes; the keypoint step sets its orientation.
+IN_AIR_PEG_RANGE = {key: ROD_AIR_RANGE[key] for key in ("x", "y", "z")}
+# start_random: reorientation starts. The peg is low over the board area, leans further and sits crooked in the hand.
 RANDOM_PEG_RANGE = {
     "x": ROD_AIR_RANGE["x"],
     "y": ROD_AIR_RANGE["y"],
     "z": (0.015, 0.15),
-    "roll": (-math.pi / 2, math.pi / 2),
-    "pitch": (-math.pi / 2, math.pi / 2),
-    "yaw": (-math.pi, math.pi),
 }
 # Hand pose in the peg's grasp frame (z along the peg away from its tip, y across the pads, x along the pad width).
 RANDOM_HAND_RANGE = {
@@ -73,6 +75,10 @@ RANDOM_HAND_RANGE = {
     "z": (-0.005, 0.005),  # deeper than 5 mm puts the peg's top end into the finger linkage
     "pitch": (-0.5, 0.5),  # peg tilted between the pads
 }
+
+# Leaving the workspace with the peg costs this many times the published failure penalty, so that carrying the peg
+# out is never the cheap way to end an episode the policy cannot solve.
+FAIL_PENALTY_SCALE = 5.0
 
 # start_pickup: the peg is dropped over the board area and left where it comes to rest, on the board or the table.
 PICKUP_UPRIGHT_FRACTION = 0.0  # every pickup start leaves the peg lying where it came to rest
@@ -170,11 +176,11 @@ def _make_reset_positioning() -> EventTerm:
             "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
             "gripper_coupling": UR7E_GRIPPER_COUPLING,
             "ik_iterations": 25,
+            "max_tilt": IN_AIR_MAX_TILT,
         },
     )
-    # The peg keeps its grasped end up here; end-for-end flips are left to start_random.
     place_peg = strategies["grasp_asset_in_air"][0]
-    place_peg = place_peg.replace(params={**place_peg.params, "symmetry_id": None})
+    place_peg = place_peg.replace(params={**place_peg.params, "pose_range": IN_AIR_PEG_RANGE, "symmetry_id": None})
     strategies["grasp_asset_in_air"] = [place_peg, hand_on_keypoint]
     strategies["start_random"] = [
         EventTerm(
@@ -185,7 +191,7 @@ def _make_reset_positioning() -> EventTerm:
                 "support_cfg": SceneEntityCfg("ur5_metal_support"),
                 "pose_range": RANDOM_PEG_RANGE,
                 "bottom_offset": (0.0, 0.0, 0.0),
-                "symmetry_id": RECTANGULAR_PEG_16MM.symmetry_id,
+                "symmetry_id": None,
             },
         ),
         hand_on_keypoint.replace(
@@ -193,6 +199,7 @@ def _make_reset_positioning() -> EventTerm:
                 **hand_on_keypoint.params,
                 "shares": tuple(GRASP_KEYPOINT_SHARES["start_random"][name] for name in GRASP_KEYPOINTS),
                 "pose_range": RANDOM_HAND_RANGE,
+                "max_tilt": RANDOM_MAX_TILT,
             }
         ),
     ]
@@ -274,4 +281,4 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.episode_length_s = EPISODE_LENGTH_S
         self.sim.render_interval = CONTROL_DECIMATION
         self.rewards.success_reward.weight *= per_step
-        self.rewards.fail.weight *= per_step
+        self.rewards.fail.weight *= per_step * FAIL_PENALTY_SCALE
