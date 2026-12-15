@@ -19,7 +19,6 @@ from .assembly_keypoints import (
     RECTANGULAR_PEG_16MM_BOARD,
     RECTANGULAR_PEG_16MM_NARROW_FACE_GRASP,
     RECTANGULAR_PEG_16MM_NARROW_FACE_TOUCH_THETA,
-    RECTANGULAR_PEG_16MM_WIDE_FACE_GRASP,
 )
 from .env_cfg import (
     _UR7E_ARM_JOINTS,
@@ -46,35 +45,29 @@ EPISODE_LENGTH_S = 14.0  # as AlphaNIST; the published task runs 16 s
 # Robotiq driver angle [rad] the closed-start families begin at: the calibrated angle where the pads touch the peg.
 GRASP_START_THETA = RECTANGULAR_PEG_16MM.grasp_touch_theta_newton
 
-# Ways the hand holds the peg, one per kind of face: grasp frame on the peg, driver angle [rad] that touches there.
+# Ways the pads hold the peg near its top end: grasp frame on the peg, driver angle [rad] that touches there.
 GRASP_KEYPOINTS = {
-    "end": (RECTANGULAR_PEG_16MM.grasp_offset, GRASP_START_THETA),  # hand along the peg, pads on the wide faces
-    "wide_face": (RECTANGULAR_PEG_16MM_WIDE_FACE_GRASP, GRASP_START_THETA),  # hand square to the peg
-    "narrow_face": (RECTANGULAR_PEG_16MM_NARROW_FACE_GRASP, RECTANGULAR_PEG_16MM_NARROW_FACE_TOUCH_THETA),
+    "wide_faces": (RECTANGULAR_PEG_16MM.grasp_offset, GRASP_START_THETA),
+    "narrow_faces": (RECTANGULAR_PEG_16MM_NARROW_FACE_GRASP, RECTANGULAR_PEG_16MM_NARROW_FACE_TOUCH_THETA),
 }
-# Share of each keypoint among the banked states of the two in-air families; the other families use "end" only.
+# Share of each keypoint among the banked states of the two in-air families; the other families use "wide_faces".
 GRASP_KEYPOINT_SHARES = {
-    "grasp_asset_in_air": {"end": 1 / 2, "wide_face": 1 / 4, "narrow_face": 1 / 4},
-    "start_random": {"end": 1 / 3, "wide_face": 1 / 3, "narrow_face": 1 / 3},
+    "grasp_asset_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
+    "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
 }
 
-# Furthest the peg leans from tip-down in the two in-air families [rad]. It leans so the grasped keypoint is on top.
-IN_AIR_MAX_TILT = math.radians(45.0)
-RANDOM_MAX_TILT = math.radians(70.0)
-# grasp_asset_in_air: where the peg's tip goes; the keypoint step sets its orientation.
+# The two in-air families. The peg leans up to this far from tip-down [rad], grasped end up.
+IN_AIR_MAX_PEG_TILT = math.radians(30.0)
+RANDOM_MAX_PEG_TILT = math.radians(60.0)
+# The hand pivots up to this far off the peg's long axis [rad], in the plane of the pads; 0 is in line with the peg.
+MAX_GRASP_ANGLE = math.radians(45.0)
+# Side of the hand that faces up, along the hand's grasp x axis: the wrist camera's side (measured at -69 mm on x).
+HAND_TOP_SIDE = -1.0
+# Shift of the hand off the grasp point [m], along the pad width (x) and along the hand (z).
+HAND_SHIFT_RANGE = {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
+# Where the peg's tip goes; the keypoint step sets its orientation. start_random is the low, far-leaning family.
 IN_AIR_PEG_RANGE = {key: ROD_AIR_RANGE[key] for key in ("x", "y", "z")}
-# start_random: reorientation starts. The peg is low over the board area, leans further and sits crooked in the hand.
-RANDOM_PEG_RANGE = {
-    "x": ROD_AIR_RANGE["x"],
-    "y": ROD_AIR_RANGE["y"],
-    "z": (0.015, 0.15),
-}
-# Hand pose in the peg's grasp frame (z along the peg away from its tip, y across the pads, x along the pad width).
-RANDOM_HAND_RANGE = {
-    "x": (-0.005, 0.005),
-    "z": (-0.005, 0.005),  # deeper than 5 mm puts the peg's top end into the finger linkage
-    "pitch": (-0.5, 0.5),  # peg tilted between the pads
-}
+RANDOM_PEG_RANGE = {"x": ROD_AIR_RANGE["x"], "y": ROD_AIR_RANGE["y"], "z": (0.015, 0.15)}
 
 # Leaving the workspace with the peg costs this many times the published failure penalty, so that carrying the peg
 # out is never the cheap way to end an episode the policy cannot solve.
@@ -175,8 +168,11 @@ def _make_reset_positioning() -> EventTerm:
             "shares": tuple(GRASP_KEYPOINT_SHARES["grasp_asset_in_air"][name] for name in GRASP_KEYPOINTS),
             "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
             "gripper_coupling": UR7E_GRIPPER_COUPLING,
+            "pose_range": HAND_SHIFT_RANGE,
             "ik_iterations": 25,
-            "max_tilt": IN_AIR_MAX_TILT,
+            "max_asset_tilt": IN_AIR_MAX_PEG_TILT,
+            "max_grasp_angle": MAX_GRASP_ANGLE,
+            "top_side": HAND_TOP_SIDE,
         },
     )
     place_peg = strategies["grasp_asset_in_air"][0]
@@ -198,8 +194,7 @@ def _make_reset_positioning() -> EventTerm:
             params={
                 **hand_on_keypoint.params,
                 "shares": tuple(GRASP_KEYPOINT_SHARES["start_random"][name] for name in GRASP_KEYPOINTS),
-                "pose_range": RANDOM_HAND_RANGE,
-                "max_tilt": RANDOM_MAX_TILT,
+                "max_asset_tilt": RANDOM_MAX_PEG_TILT,
             }
         ),
     ]

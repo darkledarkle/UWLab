@@ -62,24 +62,24 @@ def test_pomdp_task_starts_the_closed_families_at_the_touch_angle():
     assert all("theta_range" not in chain[-1].params for chain in published.values())
 
 
-def test_pomdp_task_has_one_grasp_keypoint_per_kind_of_face():
+def test_pomdp_task_has_one_grasp_keypoint_per_pair_of_faces():
     import torch
 
     import isaaclab.utils.math as math_utils
 
+    from uwlab_tasks.manager_based.manipulation.nist.assembly_keypoints import RECTANGULAR_PEG_16MM
     from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import (
         GRASP_KEYPOINT_SHARES,
         GRASP_KEYPOINTS,
-        PEG_BOX,
     )
 
-    assert list(GRASP_KEYPOINTS) == ["end", "wide_face", "narrow_face"]
+    assert list(GRASP_KEYPOINTS) == ["wide_faces", "narrow_faces"]
     assert GRASP_KEYPOINT_SHARES == {
-        "grasp_asset_in_air": {"end": 1 / 2, "wide_face": 1 / 4, "narrow_face": 1 / 4},
-        "start_random": {"end": 1 / 3, "wide_face": 1 / 3, "narrow_face": 1 / 3},
+        "grasp_asset_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
+        "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     }
-    # Finger angle [rad]: both grasps across the 10 mm thickness share one; across the 16 mm width it is more open.
-    assert [theta for _, theta in GRASP_KEYPOINTS.values()] == [0.699132, 0.699132, 0.649846]
+    # Finger angle [rad]: across the 10 mm thickness it is the end grasp's; across the 16 mm width it is more open.
+    assert [theta for _, theta in GRASP_KEYPOINTS.values()] == [0.699132, 0.647103]
 
     def axis(name, direction):
         """One grasp-frame axis in the peg frame (x along the pad width, y closing, z from fingertips to wrist)."""
@@ -87,39 +87,43 @@ def test_pomdp_task_has_one_grasp_keypoint_per_kind_of_face():
         return [round(v) for v in math_utils.quat_apply(quat, torch.tensor([direction]))[0].tolist()]
 
     # Peg frame: x across the 16 mm width, y across the 10 mm thickness, z along the peg from tip to top.
-    assert axis("end", (0.0, 0.0, 1.0)) == [0, 0, 1]  # hand along the peg, coming from the top end
-    assert axis("end", (0.0, 1.0, 0.0)) == [0, -1, 0]  # closing across the thickness: pads on the wide faces
-    assert axis("wide_face", (0.0, 0.0, 1.0)) == [1, 0, 0]  # hand square to the peg
-    assert axis("wide_face", (0.0, 1.0, 0.0)) == [0, 1, 0]  # closing across the thickness: pads on the wide faces
-    assert axis("narrow_face", (0.0, 0.0, 1.0)) == [0, 1, 0]  # hand square to the peg
-    assert axis("narrow_face", (0.0, 1.0, 0.0)) == [1, 0, 0]  # closing across the width: pads on the narrow faces
-
-    pad_half_width, fingertip_reach = 0.011, 0.0093  # [m] pad edge and fingertip, from the hand's grasp point
-    top = PEG_BOX[1][2]
-    for name, depth_axis in (("wide_face", 0), ("narrow_face", 1)):
-        pos = GRASP_KEYPOINTS[name][0].pos
-        assert abs(pos[2] + pad_half_width - top) < 1e-6  # pad edge flush with the peg's top end
-        far_face = PEG_BOX[0][depth_axis]
-        assert 0.0 <= (pos[depth_axis] - fingertip_reach) - far_face < 0.0005  # fingertips at the far face, not past it
+    assert axis("wide_faces", (0.0, 0.0, 1.0)) == [0, 0, 1]  # hand along the peg, coming from the top end
+    assert axis("wide_faces", (0.0, 1.0, 0.0)) == [0, -1, 0]  # closing across the thickness: pads on the wide faces
+    assert axis("narrow_faces", (0.0, 0.0, 1.0)) == [0, 0, 1]  # the same hand direction
+    assert axis("narrow_faces", (0.0, 1.0, 0.0)) == [-1, 0, 0]  # closing across the width: pads on the narrow faces
+    # Both hold the peg at the end grasp's point, only turned 90 degrees about the peg's long axis.
+    assert GRASP_KEYPOINTS["wide_faces"][0].pos == GRASP_KEYPOINTS["narrow_faces"][0].pos == RECTANGULAR_PEG_16MM.grasp_offset.pos
 
 
-def test_pomdp_task_uses_all_keypoints_only_for_the_in_air_families():
+def test_pomdp_task_uses_both_keypoints_only_for_the_in_air_families():
+    import math
+
     from uwlab_tasks.manager_based.manipulation.nist import mdp
     from uwlab_tasks.manager_based.manipulation.nist.assembly_keypoints import RECTANGULAR_PEG_16MM
     from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import (
         GRASP_KEYPOINTS,
-        RANDOM_HAND_RANGE,
+        HAND_SHIFT_RANGE,
+        HAND_TOP_SIDE,
+        IN_AIR_MAX_PEG_TILT,
+        MAX_GRASP_ANGLE,
+        RANDOM_MAX_PEG_TILT,
     )
 
     strategies = _strategies(NISTRectangularPeg16PomdpEnvCfg())
     end = RECTANGULAR_PEG_16MM.grasp_offset
-    shares = {"grasp_asset_in_air": (1 / 2, 1 / 4, 1 / 4), "start_random": (1 / 3, 1 / 3, 1 / 3)}
-    for family, jitter in (("grasp_asset_in_air", None), ("start_random", RANDOM_HAND_RANGE)):
+    tilts = {"grasp_asset_in_air": IN_AIR_MAX_PEG_TILT, "start_random": RANDOM_MAX_PEG_TILT}
+    assert [round(math.degrees(t), 6) for t in tilts.values()] == [30.0, 60.0]
+    assert round(math.degrees(MAX_GRASP_ANGLE), 6) == 45.0
+    assert HAND_SHIFT_RANGE == {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
+    for family in ("grasp_asset_in_air", "start_random"):
         hand = strategies[family][-1]  # the last step: it sets the fingers itself, to the drawn keypoint's angle
         assert hand.func is mdp.reset_ee_pose_on_grasp_keypoint
         assert hand.params["keypoints"] == tuple(GRASP_KEYPOINTS.values())
-        assert hand.params["shares"] == shares[family]
-        assert hand.params.get("pose_range") == jitter
+        assert hand.params["shares"] == (1 / 2, 1 / 2)
+        assert hand.params["pose_range"] == HAND_SHIFT_RANGE
+        assert hand.params["max_asset_tilt"] == tilts[family]
+        assert hand.params["max_grasp_angle"] == MAX_GRASP_ANGLE
+        assert hand.params["top_side"] == HAND_TOP_SIDE == -1.0  # the wrist camera sits on the hand's -x side
     # The other families hold the peg by its end only.
     assert [step.func for step in strategies["start_assembled"]][1:] == [
         mdp.reset_ee_pose_on_held_grasp,

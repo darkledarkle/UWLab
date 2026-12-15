@@ -299,11 +299,13 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
 
     Each keypoint is a grasp frame on the held asset and the Robotiq driver angle [rad] at which the pads touch the
     asset there. ``shares`` is the probability of each keypoint in a candidate, and the share of each keypoint among
-    the states the balanced reset bank keeps. pose_range jitters the hand in the drawn keypoint's own frame.
+    the states the balanced reset bank keeps. pose_range shifts the hand [m] along its own grasp axes.
 
-    With ``max_tilt`` [rad] the asset is first turned about its own position: its long axis (asset z) leans up to
-    that far from vertical at any heading, towards the side that lifts the keypoint's hand side, so the hand never
-    comes from below. A keypoint whose hand lies along the asset leans to any side.
+    With ``max_asset_tilt`` [rad] the step also orients the asset, about its own position. The asset's long axis
+    (grasp z) leans up to that far from vertical and the hand pivots up to ``max_grasp_angle`` [rad] off the long
+    axis, about the pads' closing axis (grasp y), which is the one way flat pads hold a pivoted asset. Asset, hand
+    and vertical share one plane at a random heading, turned so that the hand's ``top_side`` (-1 or +1 along
+    grasp x, the side the wrist camera sits on) faces up.
     """
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
@@ -324,7 +326,9 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
         gripper_coupling: dict[str, float],
         pose_range: dict[str, tuple[float, float]] | None = None,
         ik_iterations: int = 10,
-        max_tilt: float | None = None,
+        max_asset_tilt: float | None = None,
+        max_grasp_angle: float = 0.0,
+        top_side: float = 1.0,
     ) -> None:
         if isinstance(env_ids, slice):
             env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
@@ -332,33 +336,63 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
         self.keypoint_samples[env_ids] = choice
         for i, (grasp_offset, theta) in enumerate(keypoints):
             ids = env_ids[choice == i]
-            if ids.numel() > 0:
-                if max_tilt is not None:
-                    self._lean_held_asset(ids, grasp_offset, max_tilt)
+            if ids.numel() == 0:
+                continue
+            if max_asset_tilt is None:
                 hand = (robot_ik_cfg, held_asset_cfg, grasp_offset, gripper_grasp_offset, pose_range, ik_iterations)
                 super().__call__(env, ids, *hand)
-                grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
+            else:
+                tilts = (max_asset_tilt, max_grasp_angle, top_side)
+                self._pivot_grasp(env, ids, grasp_offset, gripper_grasp_offset, *tilts, ik_iterations)
+            grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
 
-    def _lean_held_asset(self, env_ids: torch.Tensor, grasp_offset: Offset, max_tilt: float) -> None:
-        """Turn the held asset in place so it leans up to max_tilt from vertical with the keypoint's hand side up."""
-        n, device = len(env_ids), env_ids.device
+    def _pivot_grasp(
+        self,
+        env: ManagerBasedEnv,
+        env_ids: torch.Tensor,
+        grasp_offset: Offset,
+        gripper_grasp_offset: Offset,
+        max_asset_tilt: float,
+        max_grasp_angle: float,
+        top_side: float,
+        ik_iterations: int,
+    ) -> None:
+        """Lean the asset, pivot the hand off its long axis and put the hand there with its top side up."""
+        env_ids = self._seed_arm(env, env_ids)
+        n, device = len(env_ids), env.device
+
+        def uniform(bound: float) -> torch.Tensor:
+            return math_utils.sample_uniform(-bound, bound, (n, 1), device=device)
+
+        # Signed angles from vertical in the shared plane. The hand's sign is made positive: its lean direction
+        # becomes the plane's outward direction, so the same side of the hand is always the upper one.
+        asset_tilt = uniform(max_asset_tilt)
+        hand_tilt = asset_tilt + uniform(max_grasp_angle)
+        sign = torch.where(hand_tilt < 0, -1.0, 1.0)
+        asset_tilt, hand_tilt = sign * asset_tilt, sign * hand_tilt
+        heading = uniform(math.pi)
         up = torch.tensor([0.0, 0.0, 1.0], device=device).expand(n, 3)
-        # Direction from the keypoint to the wrist, in the asset frame, and its part square to the long axis.
-        wrist = math_utils.quat_apply(grasp_offset.quat_t(device).expand(n, -1), up)
-        side = wrist - (wrist * up).sum(dim=-1, keepdim=True) * up
-        angle = math_utils.sample_uniform(-math.pi, math.pi, (n,), device=device)
-        any_side = torch.stack([torch.cos(angle), torch.sin(angle), torch.zeros_like(angle)], dim=-1)
-        side = torch.where(side.norm(dim=-1, keepdim=True) > 0.5, side, any_side)
-        side = side / side.norm(dim=-1, keepdim=True)
-        # Leaning away from that side turns it upwards.
-        tilt = math_utils.sample_uniform(0.0, max_tilt, (n,), device=device)
-        lean = math_utils.quat_from_angle_axis(tilt, torch.cross(side, up, dim=-1))
-        heading = math_utils.quat_from_angle_axis(
-            math_utils.sample_uniform(-math.pi, math.pi, (n,), device=device), up
+        out = torch.cat([torch.cos(heading), torch.sin(heading), torch.zeros_like(heading)], dim=-1)
+        # Grasp-frame axes in the world: z from the fingertips to the wrist, x across the pads, y the closing axis.
+        hand_z = torch.cos(hand_tilt) * up + torch.sin(hand_tilt) * out
+        hand_x = top_side * (torch.sin(hand_tilt) * up - torch.cos(hand_tilt) * out)
+        closing = torch.cross(hand_z, hand_x, dim=-1)
+        asset_z = torch.cos(asset_tilt) * up + torch.sin(asset_tilt) * out
+        hand_quat = math_utils.quat_from_matrix(torch.stack([hand_x, closing, hand_z], dim=-1))
+        grasp_quat = math_utils.quat_from_matrix(
+            torch.stack([torch.cross(closing, asset_z, dim=-1), closing, asset_z], dim=-1)
         )
-        pos = wp.to_torch(self.held.data.root_pos_w)[env_ids]
-        pose = torch.cat([pos, math_utils.quat_mul(heading, lean)], dim=-1)
-        self.held.write_root_pose_to_sim(pose, env_ids=env_ids)
+
+        asset_quat = math_utils.quat_mul(grasp_quat, math_utils.quat_inv(grasp_offset.quat_t(device).expand(n, -1)))
+        asset_pos = wp.to_torch(self.held.data.root_pos_w)[env_ids]
+        self.held.write_root_pose_to_sim(torch.cat([asset_pos, asset_quat], dim=-1), env_ids=env_ids)
+
+        grasp_pos = asset_pos + math_utils.quat_apply(asset_quat, grasp_offset.pos_t(device).expand(n, -1))
+        shift = math_utils.sample_uniform(self.ranges[:3, 0], self.ranges[:3, 1], (n, 3), device=device)
+        pos_w = grasp_pos + math_utils.quat_apply(hand_quat, shift)
+        hand_to_grasp = gripper_grasp_offset.quat_t(device).expand(n, -1)
+        quat_w = math_utils.quat_mul(hand_quat, math_utils.quat_inv(hand_to_grasp))
+        self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
 
 
 def held_object_in_workspace(env: ManagerBasedEnv, env_ids: torch.Tensor, max_height: float = 1.0) -> torch.Tensor:
