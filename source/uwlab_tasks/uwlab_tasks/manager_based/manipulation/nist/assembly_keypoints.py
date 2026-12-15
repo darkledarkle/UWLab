@@ -140,6 +140,15 @@ RECTANGULAR_PEG_16MM = ObjectGeometryCfg(
     grasp_offset=Offset(pos=(0.0, 0.0, 0.0425), quat=(0.0, 0.0, 1.0, 0.0)),
     grasp_touch_theta_newton=0.699132,
 )
+# Crosswise grasps, as when the peg is picked up lying on a table: the hand comes in square to the long axis.
+# Both sit 39 mm above the tip, so the 22 mm wide pads end flush with the peg's top end, and at a depth that puts
+# the fingertips (9.3 mm past the hand's grasp point) flush with the peg's far face.
+# Pads on the two wide faces, closing across the 10 mm thickness: touches at the end grasp's angle.
+RECTANGULAR_PEG_16MM_WIDE_FACE_GRASP = Offset(pos=(0.0015, 0.0, 0.039), quat=(0.0, 0.7071068, 0.0, 0.7071068))
+# Pads on the two narrow faces, closing across the 16 mm width.
+RECTANGULAR_PEG_16MM_NARROW_FACE_GRASP = Offset(pos=(0.0, 0.0044, 0.039), quat=(-0.5, -0.5, -0.5, 0.5))
+# Robotiq driver angle [rad] near contact for the narrow-face grasp, calibrated as grasp_touch_theta_newton.
+RECTANGULAR_PEG_16MM_NARROW_FACE_TOUCH_THETA = 0.649846
 
 RECTANGULAR_PEG_16MM_BOARD = ObjectGeometryCfg(
     bottom_offset=Offset(pos=(0.0, 0.0, 0.0)),

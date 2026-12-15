@@ -116,6 +116,8 @@ def main(cfg):
         print(f"SGS_RESET_READY states={len(accumulator.buffer)} sgs={params['sgs']}", flush=True)
         if params.get("precollect_save_path"):
             states = accumulator.buffer.data[: len(accumulator.buffer)]
+            tags = accumulator.buffer.tags[: len(accumulator.buffer)]
+            keypoints = accumulator.buffer.keypoints[: len(accumulator.buffer)]
             if not torch.isfinite(states).all():
                 raise RuntimeError("Reset bank contains nonfinite states")
             metadata = {
@@ -123,7 +125,9 @@ def main(cfg):
                 "seed": cfg.seed,
                 "size": len(accumulator.buffer),
                 "tag_names": accumulator.buffer.tag_names,
-                "tag_counts": torch.bincount(accumulator.buffer.tags[: len(accumulator.buffer)]).tolist(),
+                "tag_counts": torch.bincount(tags).tolist(),
+                # Banked states per grasp keypoint index, for each tag.
+                "keypoint_counts": [torch.bincount(keypoints[tags == i]).tolist() for i in range(int(tags.max()) + 1)],
                 "joint_names": env.unwrapped.scene["robot"].joint_names,
                 "sha256": hashlib.sha256(bank.read_bytes()).hexdigest(),
             }

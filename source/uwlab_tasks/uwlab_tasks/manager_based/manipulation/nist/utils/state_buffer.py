@@ -20,6 +20,8 @@ class StateBuffer:
         self._ptr = 0
         self.tag_names: list[str] | None = None
         self.tags = torch.full((max_size,), -1, device=device, dtype=torch.int64)
+        # Grasp keypoint index of each state; 0 in reset families that have a single grasp.
+        self.keypoints = torch.zeros((max_size,), device=device, dtype=torch.int64)
         self.success_rates: torch.Tensor | None = None
 
     def __len__(self) -> int:
@@ -59,6 +61,7 @@ class StateBuffer:
             {
                 "data": self.data[: self._size].cpu(),
                 "tags": self.tags[: self._size].cpu(),
+                "keypoints": self.keypoints[: self._size].cpu(),
                 "size": self._size,
                 "state_dim": self.data.shape[1],
                 "tag_names": self.tag_names,
@@ -80,6 +83,8 @@ class StateBuffer:
         n = min(int(blob["size"]), self.max_size)
         self.data[:n] = blob["data"][:n].to(self.data.device)
         self.tags[:n] = blob["tags"][:n].to(self.tags.device)
+        if "keypoints" in blob:  # absent from banks saved before grasp keypoints
+            self.keypoints[:n] = blob["keypoints"][:n].to(self.keypoints.device)
         self._size = n
         self._ptr = n % self.max_size
         self.tag_names = blob.get("tag_names")

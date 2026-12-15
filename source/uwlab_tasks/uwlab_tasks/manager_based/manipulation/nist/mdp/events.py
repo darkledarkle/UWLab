@@ -294,6 +294,45 @@ class reset_ee_pose_on_held_grasp(reset_ee_pose_uniform):
         self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
 
 
+class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
+    """Draw one grasp keypoint per environment, put the hand on it and set the fingers to its touch angle.
+
+    Each keypoint is a grasp frame on the held asset and the Robotiq driver angle [rad] at which the pads touch the
+    asset there. ``shares`` is the probability of each keypoint in a candidate, and the share of each keypoint among
+    the states the balanced reset bank keeps. pose_range jitters the hand in the drawn keypoint's own frame.
+    """
+
+    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
+        super().__init__(cfg, env)
+        self.shares = torch.tensor(cfg.params["shares"], device=env.device)
+        # Keypoint index of each environment's latest candidate.
+        self.keypoint_samples = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
+
+    def __call__(
+        self,
+        env: ManagerBasedEnv,
+        env_ids: torch.Tensor,
+        robot_ik_cfg: SceneEntityCfg,
+        held_asset_cfg: SceneEntityCfg,
+        keypoints: tuple[tuple[Offset, float], ...],
+        shares: tuple[float, ...],
+        gripper_grasp_offset: Offset,
+        gripper_coupling: dict[str, float],
+        pose_range: dict[str, tuple[float, float]] | None = None,
+        ik_iterations: int = 10,
+    ) -> None:
+        if isinstance(env_ids, slice):
+            env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+        choice = torch.multinomial(self.shares, len(env_ids), replacement=True)
+        self.keypoint_samples[env_ids] = choice
+        for i, (grasp_offset, theta) in enumerate(keypoints):
+            ids = env_ids[choice == i]
+            if ids.numel() > 0:
+                hand = (robot_ik_cfg, held_asset_cfg, grasp_offset, gripper_grasp_offset, pose_range, ik_iterations)
+                super().__call__(env, ids, *hand)
+                grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
+
+
 def held_object_in_workspace(env: ManagerBasedEnv, env_ids: torch.Tensor, max_height: float = 1.0) -> torch.Tensor:
     """Acceptance check: the held object has a finite pose below ``max_height`` [m] over its environment origin.
 
@@ -425,7 +464,9 @@ class reset_ee_pose_for_pickup(reset_ee_pose_uniform):
         super().__init__(cfg, env)
         self.held = env.scene[cfg.params["held_asset_cfg"].name]
         upright_pose_range = cfg.params["upright_pose_range"]
-        self.upright_ranges = torch.tensor([upright_pose_range.get(k, (0.0, 0.0)) for k in _POSE_KEYS], device=env.device)
+        self.upright_ranges = torch.tensor(
+            [upright_pose_range.get(k, (0.0, 0.0)) for k in _POSE_KEYS], device=env.device
+        )
 
     def __call__(
         self,
@@ -451,7 +492,9 @@ class reset_ee_pose_for_pickup(reset_ee_pose_uniform):
         up = torch.tensor([0.0, 0.0, 1.0], device=env.device).expand(n, 3)
         upright = math_utils.quat_apply(grasp_quat, up)[:, 2] > math.cos(upright_max_tilt)
 
-        near = math_utils.sample_uniform(self.upright_ranges[:, 0], self.upright_ranges[:, 1], (n, 6), device=env.device)
+        near = math_utils.sample_uniform(
+            self.upright_ranges[:, 0], self.upright_ranges[:, 1], (n, 6), device=env.device
+        )
         near_quat = math_utils.quat_mul(grasp_quat, math_utils.quat_from_euler_xyz(near[:, 3], near[:, 4], near[:, 5]))
         hand_to_grasp = gripper_grasp_offset.quat_t(env.device).expand(n, -1)
         near_quat = math_utils.quat_mul(near_quat, math_utils.quat_inv(hand_to_grasp))
@@ -659,8 +702,23 @@ class reset_accumulator(ManagerTermBase):
 
         # Per-tag quotas for balanced precollection (even split, remainder to first tags).
         base = buffer_size // num_tags
-        self._tag_quotas = torch.full((num_tags,), base, dtype=torch.long, device=env.device)
-        self._tag_quotas[: buffer_size - base * num_tags] += 1
+        tag_quotas = torch.full((num_tags,), base, dtype=torch.long, device=env.device)
+        tag_quotas[: buffer_size - base * num_tags] += 1
+        # The step that draws a grasp keypoint, for each tag whose strategy has one.
+        self._keypoint_terms = {
+            tag: step.func
+            for tag, name in enumerate(self.names)
+            for step in chooser.strategies[name]
+            if isinstance(step.func, reset_ee_pose_on_grasp_keypoint)
+        }
+        # (tags, keypoints) quotas: such a tag's quota is split by its keypoint shares, so the bank holds exactly
+        # those shares however many candidates of each keypoint pass the acceptance conditions.
+        num_keypoints = max([len(term.shares) for term in self._keypoint_terms.values()], default=1)
+        self._quotas = torch.zeros((num_tags, num_keypoints), dtype=torch.long, device=env.device)
+        self._quotas[:, 0] = tag_quotas
+        for tag, term in self._keypoint_terms.items():
+            edges = torch.round(torch.cumsum(term.shares, dim=0) / term.shares.sum() * tag_quotas[tag]).long()
+            self._quotas[tag, : len(edges)] = torch.diff(edges, prepend=edges.new_zeros(1))
 
     def _precollect(self, env: ManagerBasedRLEnv, reset_term: EventTermCfg) -> None:
         """Fill the buffer with validated, tagged candidate states over all envs."""
@@ -681,31 +739,34 @@ class reset_accumulator(ManagerTermBase):
             # AND together every acceptance condition's bool mask.
             valid = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
             candidate_tags = reset_term.func.term_samples[all_ids]
+            candidate_keypoints = torch.zeros_like(candidate_tags)
+            for tag, term in self._keypoint_terms.items():
+                candidate_keypoints[candidate_tags == tag] = term.keypoint_samples[candidate_tags == tag]
             for name, analyzer in self.acceptance_conditions.items():
                 accepted = analyzer(env, all_ids)
                 rejected[name] += torch.bincount(candidate_tags[~accepted], minlength=len(reset_term.func.names))
                 valid &= accepted
             valid_ids = all_ids[valid]
             if valid_ids.numel() > 0:
-                tags = reset_term.func.term_samples[all_ids][valid]
+                tags, keypoints = candidate_tags[valid], candidate_keypoints[valid]
                 states = get_reset_state(env, valid_ids, self.reset_assets, is_relative=True)
-                # Balanced: keep only up to each tag's remaining quota.
+                # Balanced: keep only up to the remaining quota of each (tag, keypoint) cell.
                 if self.balanced:
-                    counts = torch.bincount(
-                        self.buffer.tags[: len(self.buffer)].clamp_min(0), minlength=len(self.names)
-                    )
-                    remaining = (self._tag_quotas - counts).clamp_min(0)
+                    filled, num_keypoints = len(self.buffer), self._quotas.shape[1]
+                    stored = self.buffer.tags[:filled] * num_keypoints + self.buffer.keypoints[:filled]
+                    counts = torch.bincount(stored, minlength=self._quotas.numel())
+                    remaining = (self._quotas.flatten() - counts).clamp_min(0)
+                    cells = tags * num_keypoints + keypoints
                     keep = torch.zeros(tags.numel(), dtype=torch.bool, device=env.device)
-                    for t in range(len(self.names)):
-                        pos = (tags == t).nonzero(as_tuple=True)[0]
-                        n_keep = min(int(remaining[t].item()), pos.numel())
-                        if n_keep > 0:
-                            keep[pos[:n_keep]] = True
-                    states, tags = states[keep], tags[keep]
+                    for cell in range(self._quotas.numel()):
+                        pos = (cells == cell).nonzero(as_tuple=True)[0]
+                        keep[pos[: int(remaining[cell])]] = True
+                    states, tags, keypoints = states[keep], tags[keep], keypoints[keep]
                 start, n = self.buffer.add(states)
                 if n > 0:
                     slot_idx = torch.arange(start, start + n, device=env.device)
                     self.buffer.set_tags(slot_idx, tags[:n])
+                    self.buffer.keypoints[slot_idx] = keypoints[:n]
             pbar.update(len(self.buffer) - prev)
             stalled_batches = stalled_batches + 1 if len(self.buffer) == prev else 0
             if stalled_batches >= self.precollect_max_stalled_batches:
