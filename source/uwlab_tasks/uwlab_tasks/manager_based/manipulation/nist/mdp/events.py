@@ -555,64 +555,173 @@ class settle_object_under_gravity(ManagerTermBase):
         self.asset.write_root_velocity_to_sim_index(root_velocity=zero[:n], env_ids=env_ids)
 
 
-class reset_ee_pose_for_pickup(reset_ee_pose_uniform):
-    """Start the hand next to an object resting on a surface, and set the fingers to match.
+class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
+    """Start the hand above a peg lying flat, lined up to pinch it from the top, with the fingers part closed.
 
-    Where the object stands upright the hand is put on its grasp frame, raised by ``upright_pose_range``, with
-    the fingers at ``upright_theta``. Elsewhere the hand hovers at a world-axis ``pose_range`` offset from the
-    grasp point with the fingers at ``hover_theta``, leaving the grasp to the policy.
+    The keypoint follows from the face the peg rests on: a peg on a wide face is pinched on its narrow faces and a
+    peg on a narrow face on its wide faces (``keypoint_for_down_axis``: the keypoint for the peg's x or y axis
+    pointing down). The hand points down with its closing axis along the keypoint's, at the keypoint's grasp point
+    raised by a height drawn uniformly up to ``max_height`` [m], but never lower than the fingertips allow: they hang
+    ``fingertip_depth`` [m] below the grasp point, so a peg lying with its ``rest_half_size`` [m] (x, y) half-thickness
+    down needs the hand that much higher for them to clear the support by ``fingertip_margin``. The driver angle is drawn uniformly between open and
+    the keypoint's touch angle, so the pads straddle the peg at any height. A ``grasp_fraction`` of the candidates
+    are real grasps instead: the hand at that lowest height and the fingers at the touch angle, as in start_assembled.
+
+    Each candidate is then held still for ``settle_time_s`` with the arm and fingers pinned, and ``accepted`` says
+    whether the peg stayed put and the hand arrived at the commanded pose; :func:`pickup_start_accepted` hands that
+    to the reset bank.
     """
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
-        self.held = env.scene[cfg.params["held_asset_cfg"].name]
-        upright_pose_range = cfg.params["upright_pose_range"]
-        self.upright_ranges = torch.tensor(
-            [upright_pose_range.get(k, (0.0, 0.0)) for k in _POSE_KEYS], device=env.device
-        )
+        # Result of each environment's latest candidate, and what it was drawn as (for probes).
+        self.accepted = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        self.last = {
+            key: torch.zeros(env.num_envs, device=env.device)
+            for key in ("height", "theta", "peg_shift", "peg_turn", "hand_error", "hand_turn", "flat", "at_grasp")
+        }
+        self.down_axis = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)  # 0: peg x down, 1: peg y down
 
     def __call__(
         self,
         env: ManagerBasedEnv,
         env_ids: torch.Tensor,
         robot_ik_cfg: SceneEntityCfg,
-        pose_range: dict[str, tuple[float, float]],
         held_asset_cfg: SceneEntityCfg,
-        held_asset_graspable_offset: Offset,
+        keypoints: tuple[tuple[Offset, float], ...],
+        shares: tuple[float, ...],
         gripper_grasp_offset: Offset,
-        upright_pose_range: dict[str, tuple[float, float]],
         gripper_coupling: dict[str, float],
-        upright_theta: float,
-        hover_theta: float,
-        upright_max_tilt: float = 0.17,
+        reset_assets: tuple[str, ...],
+        keypoint_for_down_axis: tuple[int, int],
+        max_height: float,
+        fingertip_depth: float,
+        fingertip_margin: float,
+        rest_half_size: tuple[float, float],
+        grasp_fraction: float,
+        max_flat_tilt: float,
+        settle_time_s: float,
+        max_peg_shift: float,
+        max_peg_turn: float,
+        max_hand_error: float,
+        max_hand_turn: float,
+        pose_range: dict[str, tuple[float, float]] | None = None,  # unused: the hand's place follows from the peg
         ik_iterations: int = 25,
     ) -> None:
+        if isinstance(env_ids, slice):
+            env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+        device, n = env.device, len(env_ids)
         env_ids = self._seed_arm(env, env_ids)
+        ee_id = self.robot.find_bodies(robot_ik_cfg.body_names)[0][0]
+
+        # Which face the peg rests on: the peg axis (z) is level and one of its cross-section axes is vertical.
+        peg_quat = wp.to_torch(self.held.data.root_quat_w)[env_ids]
+        axis_z = {k: math_utils.quat_apply(peg_quat, torch.tensor(v, device=device).expand(n, 3))[:, 2] for k, v in
+                  (("x", (1.0, 0.0, 0.0)), ("y", (0.0, 1.0, 0.0)), ("z", (0.0, 0.0, 1.0)))}  # fmt: skip
+        down_axis = (axis_z["y"].abs() > axis_z["x"].abs()).long()
+        vertical = torch.where(down_axis == 1, axis_z["y"].abs(), axis_z["x"].abs())
+        flat = (axis_z["z"].abs() < math.sin(max_flat_tilt)) & (vertical > math.cos(max_flat_tilt))
+        choice = torch.tensor(keypoint_for_down_axis, device=device)[down_axis]
+        self.keypoint_samples[env_ids] = choice
+        self.down_axis[env_ids] = down_axis
+
+        half_down = torch.tensor(rest_half_size, device=device)[down_axis]
+        lowest = (fingertip_depth + fingertip_margin - half_down).clamp_min(0.0)
+        at_grasp = torch.rand(n, device=device) < grasp_fraction
+        height = torch.maximum(math_utils.sample_uniform(0.0, max_height, (n,), device=device), lowest)
+        height[at_grasp] = lowest[at_grasp]
+        theta = torch.zeros(n, device=device)
+        up = torch.tensor([0.0, 0.0, 1.0], device=device).expand(n, 3)
+        cmd_pos, cmd_quat = torch.zeros(n, 3, device=device), torch.zeros(n, 4, device=device)
+        hand_to_grasp = gripper_grasp_offset.quat_t(device).expand(n, -1)
+        for i, (grasp_offset, touch) in enumerate(keypoints):
+            sel = flat & (choice == i)
+            if not sel.any():
+                continue
+            grasp_pos, grasp_quat = (x[env_ids] for x in grasp_offset.apply(self.held))
+            closing = math_utils.quat_apply(grasp_quat, torch.tensor([0.0, 1.0, 0.0], device=device).expand(n, 3))
+            closing = closing - (closing * up).sum(dim=1, keepdim=True) * up  # level; the two faces are vertical
+            closing = torch.nn.functional.normalize(closing, dim=1)
+            closing = closing * torch.where(torch.rand(n, 1, device=device) < 0.5, -1.0, 1.0)  # either hand yaw fits
+            across = torch.cross(closing, up, dim=-1)
+            hand_quat = math_utils.quat_from_matrix(torch.stack([across, closing, up], dim=-1))
+            theta[sel] = torch.where(at_grasp[sel], touch, torch.rand(int(sel.sum()), device=device) * touch)
+            cmd_pos[sel] = (grasp_pos + height.unsqueeze(1) * up)[sel]
+            cmd_quat[sel] = math_utils.quat_mul(hand_quat, math_utils.quat_inv(hand_to_grasp))[sel]
+        ids = env_ids[flat]
+        if ids.numel() > 0:
+            self._solve_ik(ids, cmd_pos[flat], cmd_quat[flat], ik_iterations)
+            grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta=theta[flat])
+
+        # Did the hand arrive, and does the peg stay put with the arm and fingers pinned for a moment.
+        ee_pos = wp.to_torch(self.robot.data.body_link_pos_w)[env_ids, ee_id]
+        ee_quat = wp.to_torch(self.robot.data.body_link_quat_w)[env_ids, ee_id]
+        hand_error = (ee_pos - cmd_pos).norm(dim=1)
+        hand_turn = math_utils.quat_error_magnitude(ee_quat, cmd_quat)
+        shift, turn = self._hold(env, env_ids, flat, reset_assets, settle_time_s)
+        ok = flat & (hand_error < max_hand_error) & (hand_turn < max_hand_turn)
+        ok &= (shift < max_peg_shift) & (turn < max_peg_turn)
+        self.accepted[env_ids] = ok
+        for key, value in dict(
+            height=height, theta=theta, peg_shift=shift, peg_turn=turn, hand_error=hand_error, hand_turn=hand_turn,
+            flat=flat.float(), at_grasp=at_grasp.float(),
+        ).items():  # fmt: skip
+            self.last[key][env_ids] = value
+
+    def _hold(
+        self, env: ManagerBasedEnv, env_ids: torch.Tensor, run: torch.Tensor, reset_assets: tuple[str, ...], seconds: float
+    ) -> tuple[torch.Tensor, torch.Tensor]:
+        """Step physics with the arm and fingers pinned; return how far the peg moved [m] and turned [rad].
+
+        Stepping advances every environment, and the others may hold unfinished or rejected candidates that the solver
+        cannot step, so all of them run a copy of one of the candidates, and every environment is restored afterwards,
+        the candidates to the state they were built in.
+        """
+        from ...newton_safety import clear_solver
+
         n = len(env_ids)
-        grasp_pos, grasp_quat = held_asset_graspable_offset.apply(self.held)
-        grasp_pos, grasp_quat = grasp_pos[env_ids], grasp_quat[env_ids]
-        # The grasp frame's z axis runs along the object, away from its tip.
-        up = torch.tensor([0.0, 0.0, 1.0], device=env.device).expand(n, 3)
-        upright = math_utils.quat_apply(grasp_quat, up)[:, 2] > math.cos(upright_max_tilt)
+        all_ids = torch.arange(env.num_envs, device=env.device)
+        keys = list(reset_assets)
+        snapshot = get_reset_state(env, all_ids, keys, is_relative=True)
+        run_ids = (run.nonzero(as_tuple=True)[0])  # candidates whose hand was placed
+        shift, turn = torch.zeros(n, device=env.device), torch.zeros(n, device=env.device)
+        shift[~run], turn[~run] = float("inf"), float("inf")
+        if run_ids.numel() == 0:
+            return shift, turn
+        source = run_ids[torch.randint(run_ids.numel(), (env.num_envs,), device=env.device)]
+        source[env_ids[run_ids]] = run_ids
+        start = wp.to_torch(self.held.data.root_state_w)[env_ids, :7].clone()
+        hold = wp.to_torch(self.robot.data.joint_pos)[env_ids][source].clone()
+        still = torch.zeros_like(hold)
+        set_reset_state(env, snapshot[env_ids][source], all_ids, keys, is_relative=True)
+        ticks_per_call = env.cfg.decimation if env.sim.backend_manager.handles_decimation() else 1
+        for _ in range(math.ceil(seconds / (env.physics_dt * ticks_per_call))):
+            self.robot.write_joint_position_to_sim(position=hold)
+            self.robot.write_joint_velocity_to_sim(velocity=still)
+            env.sim.step(render=False)
+        env.scene.update(dt=env.step_dt)
+        end = wp.to_torch(self.held.data.root_state_w)[env_ids, :7].clone()
+        finite = torch.isfinite(end).all(dim=1) & torch.isfinite(wp.to_torch(self.robot.data.joint_pos)[env_ids]).all(dim=1)
+        bad = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
+        bad[env_ids] = ~finite
+        if bad.any():
+            clear_solver(env, bad)
+        shift = torch.where(finite, (end[:, :3] - start[:, :3]).norm(dim=1), torch.full_like(shift, float("inf")))
+        turn = torch.where(finite, math_utils.quat_error_magnitude(end[:, 3:7], start[:, 3:7]), torch.full_like(turn, float("inf")))
+        set_reset_state(env, snapshot, all_ids, keys, is_relative=True)
+        shift[~run], turn[~run] = float("inf"), float("inf")
+        return shift, turn
 
-        near = math_utils.sample_uniform(
-            self.upright_ranges[:, 0], self.upright_ranges[:, 1], (n, 6), device=env.device
-        )
-        near_quat = math_utils.quat_mul(grasp_quat, math_utils.quat_from_euler_xyz(near[:, 3], near[:, 4], near[:, 5]))
-        hand_to_grasp = gripper_grasp_offset.quat_t(env.device).expand(n, -1)
-        near_quat = math_utils.quat_mul(near_quat, math_utils.quat_inv(hand_to_grasp))
-        near_pos = grasp_pos + math_utils.quat_apply(grasp_quat, near[:, 0:3])
 
-        hover = math_utils.sample_uniform(self.ranges[:, 0], self.ranges[:, 1], (n, 6), device=env.device)
-        hover_pos = grasp_pos + hover[:, 0:3]
-        hover_quat = math_utils.quat_from_euler_xyz(hover[:, 3], hover[:, 4], hover[:, 5])
-
-        pos_w = torch.where(upright.unsqueeze(1), near_pos, hover_pos)
-        quat_w = torch.where(upright.unsqueeze(1), near_quat, hover_quat)
-        self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
-        for ids, theta in ((env_ids[upright], upright_theta), (env_ids[~upright], hover_theta)):
-            if ids.numel() > 0:
-                grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
+def pickup_start_accepted(env: ManagerBasedEnv, env_ids: torch.Tensor) -> torch.Tensor:
+    """Acceptance check: a start_pickup candidate's peg lies flat, stayed put, and its hand arrived (other families pass)."""
+    bank = env.event_manager.get_term_cfg("reset_positioning").func
+    chooser = bank.cfg.params["reset_term"].func
+    if "start_pickup" not in chooser.names:
+        return torch.ones(len(env_ids), dtype=torch.bool, device=env.device)
+    pickup = chooser.strategies["start_pickup"][-1].func
+    mine = chooser.term_samples[env_ids] == chooser.names.index("start_pickup")
+    return ~mine | pickup.accepted[env_ids]
 
 
 def grasp_held_asset(
@@ -621,8 +730,11 @@ def grasp_held_asset(
     robot_cfg: SceneEntityCfg,
     gripper_coupling: dict[str, float],
     theta_range: tuple[float, float] | None = None,
+    theta: torch.Tensor | None = None,
 ) -> None:
     """Set all coupled gripper joints together to preserve the closed-loop linkage.
+
+    ``theta`` [rad], one driver angle per environment, replaces the draw from ``theta_range``.
 
     Sample the driver aperture uniformly within the driver limits.
     Optional theta_range narrows initialization to the object-specific contact aperture,
@@ -644,7 +756,10 @@ def grasp_held_asset(
         if hi < lo:
             raise ValueError(f"theta_range {theta_range} is reversed or outside driver limits")
 
-    theta = torch.rand(len(env_ids), device=env.device) * (hi - lo) + lo
+    if theta is None:
+        theta = torch.rand(len(env_ids), device=env.device) * (hi - lo) + lo
+    else:
+        theta = theta.clamp(lo, hi)
 
     targets = theta.unsqueeze(1) * signs.unsqueeze(0)
     robot.write_joint_position_to_sim(position=targets, joint_ids=joint_ids, env_ids=env_ids)  # type: ignore

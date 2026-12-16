@@ -56,6 +56,8 @@ GRASP_KEYPOINT_SHARES = {
     "start_grasped": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     "grasp_asset_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
+    # Pinching a lying peg from the top: on a wide face it is held by its narrow faces and the other way round.
+    "start_pickup": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
 }
 
 # The two in-air families. The peg leans up to this far from tip-down [rad], grasped end up.
@@ -90,17 +92,25 @@ PEG_BOX = ((-0.008, -0.005, 0.0), (0.008, 0.005, 0.05))
 # Arm joints while the peg falls: straight up, clear of the table.
 PICKUP_PARK_ARM_JOINTS = (0.0, -math.pi / 2, 0.0, -math.pi / 2, 0.0, 0.0)
 PICKUP_SETTLE_TIME_S = 1.0
-# A standing peg: hand on its grasp frame, up to 1 cm higher, fingers at the touch angle.
-PICKUP_UPRIGHT_HAND_RANGE = {"z": (0.0, 0.01)}
-# A lying peg: hand pointing down, hovering over the grasp point with the fingers open (world axes).
-PICKUP_HOVER_HAND_RANGE = {
-    "x": (-0.03, 0.03),
-    "y": (-0.03, 0.03),
-    "z": (0.04, 0.10),
-    "pitch": (math.pi / 2 - 0.3, math.pi / 2 + 0.3),
-    "yaw": (-math.pi, math.pi),
-}
-PICKUP_HOVER_THETA = 0.0  # fully open
+# A lying peg is pinched from the top. Peg axis whose face is down (x: 16 mm width, y: 10 mm thickness) -> keypoint
+# index in GRASP_KEYPOINTS: resting on a narrow face (x vertical) it is held by its wide faces, and the reverse.
+PICKUP_KEYPOINT_FOR_DOWN_AXIS = (0, 1)
+PICKUP_MAX_HEIGHT = 0.11  # [m] the hand starts up to this far above the grasp pose (the old hover reached 0.113)
+# The fingertips hang this far below the hand's grasp point (measured: they sink 1.2 mm into the table with a peg on a
+# narrow face, whose grasp point is 8 mm up, and 4.1 mm with a peg on a wide face, 5 mm up), so the lowest hand rests
+# that much above the grasp frame, plus a margin. Half-thickness [m] of the peg along its x and y axes.
+PICKUP_FINGERTIP_DEPTH = 0.0092
+PICKUP_FINGERTIP_MARGIN = 0.0005
+PICKUP_PEG_HALF_SIZE = (PEG_BOX[1][0], PEG_BOX[1][1])
+PICKUP_GRASP_FRACTION = 0.10  # share of the candidates that are real grasps: hand at its lowest, fingers at touch
+PICKUP_MAX_FLAT_TILT = math.radians(10.0)  # a peg tilted more than this off lying on a face is rejected
+# Accepted when, after this long with the arm and fingers pinned, the peg moved less than the first two limits and the
+# hand is within the last two of the commanded pose.
+PICKUP_HOLD_TIME_S = 0.2
+PICKUP_MAX_PEG_SHIFT = 0.001  # [m]
+PICKUP_MAX_PEG_TURN = math.radians(2.0)
+PICKUP_MAX_HAND_ERROR = 0.003  # [m]
+PICKUP_MAX_HAND_TURN = math.radians(3.0)
 
 # Wrist force/torque sensor model, fitted to recordings of the real UR7e flange sensor (2026-11-02).
 WRIST_FORCE_NOISE = {"white_std": 0.05, "bias_std": 0.2, "drift_std": 0.01, "clip": (-50.0, 50.0)}  # [N], [N/s]
@@ -229,6 +239,7 @@ def _make_reset_positioning() -> EventTerm:
     arm_ik = SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY)
     # Rejects a peg that did not come to rest (the settle step parks it high above the scene).
     term.params["acceptance_conditions"]["held_object_in_workspace"] = v2_mdp.held_object_in_workspace
+    term.params["acceptance_conditions"]["pickup_start_accepted"] = v2_mdp.pickup_start_accepted
     strategies["start_pickup"] = [
         EventTerm(
             func=v2_mdp.reset_object_pose_uniform,
@@ -258,14 +269,25 @@ def _make_reset_positioning() -> EventTerm:
             mode="reset",
             params={
                 "robot_ik_cfg": arm_ik,
-                "pose_range": PICKUP_HOVER_HAND_RANGE,
                 "held_asset_cfg": SceneEntityCfg("rod"),
-                "held_asset_graspable_offset": RECTANGULAR_PEG_16MM.grasp_offset,
+                "keypoints": tuple(GRASP_KEYPOINTS.values()),
+                "shares": tuple(GRASP_KEYPOINT_SHARES["start_pickup"][name] for name in GRASP_KEYPOINTS),
                 "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
-                "upright_pose_range": PICKUP_UPRIGHT_HAND_RANGE,
                 "gripper_coupling": UR7E_GRIPPER_COUPLING,
-                "upright_theta": GRASP_START_THETA,
-                "hover_theta": PICKUP_HOVER_THETA,
+                "reset_assets": tuple(term.params["reset_assets"]),
+                "keypoint_for_down_axis": PICKUP_KEYPOINT_FOR_DOWN_AXIS,
+                "max_height": PICKUP_MAX_HEIGHT,
+                "fingertip_depth": PICKUP_FINGERTIP_DEPTH,
+                "fingertip_margin": PICKUP_FINGERTIP_MARGIN,
+                "rest_half_size": PICKUP_PEG_HALF_SIZE,
+                "grasp_fraction": PICKUP_GRASP_FRACTION,
+                "max_flat_tilt": PICKUP_MAX_FLAT_TILT,
+                "settle_time_s": PICKUP_HOLD_TIME_S,
+                "max_peg_shift": PICKUP_MAX_PEG_SHIFT,
+                "max_peg_turn": PICKUP_MAX_PEG_TURN,
+                "max_hand_error": PICKUP_MAX_HAND_ERROR,
+                "max_hand_turn": PICKUP_MAX_HAND_TURN,
+                "ik_iterations": 25,
             },
         ),
     ]

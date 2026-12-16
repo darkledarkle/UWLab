@@ -65,7 +65,7 @@ def test_pomdp_task_starts_the_closed_families_at_the_touch_angle_of_their_keypo
         assert step.params["keypoints"] == tuple(GRASP_KEYPOINTS.values())
         assert step.params["gripper_coupling"]
         assert not any(s.func is mdp.grasp_held_asset for s in strategies[family])  # the keypoint step closes the hand
-    # start_pickup keeps the end grasp and has no keypoint step.
+    # start_pickup draws its keypoint from the face the peg rests on (see the pickup test below).
     assert strategies["start_pickup"][-1].func is mdp.reset_ee_pose_for_pickup
     # The published task keeps its uniformly random aperture.
     published = _strategies(NISTRectangularPeg16RelOSCSim2RealEnvCfg())
@@ -89,6 +89,7 @@ def test_pomdp_task_has_one_grasp_keypoint_per_pair_of_faces():
         "start_grasped": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
         "grasp_asset_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
         "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
+        "start_pickup": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     }
     # Finger angle [rad]: across the 10 mm thickness it is the end grasp's; across the 16 mm width it is more open.
     assert [theta for _, theta in GRASP_KEYPOINTS.values()] == [0.699132, 0.647103]
@@ -147,10 +148,10 @@ def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
         assert step.params["shares"] == (1 / 2, 1 / 2)
     assert strategies["start_assembled"][-1].params["gripper_grasp_offset"] == hand.params["gripper_grasp_offset"]
     assert [step.func for step in strategies["start_grasped"]][-1] is mdp.reset_held_asset_in_gripper_on_keypoint
-    # Only start_pickup holds the peg by its end alone, with no keypoint step.
-    assert not any(isinstance(step.params.get("keypoints"), tuple) for step in strategies["start_pickup"])
+    # start_pickup pinches the lying peg at the same point, from the top.
     assert strategies["start_pickup"][-1].func is mdp.reset_ee_pose_for_pickup
-    assert strategies["start_pickup"][-1].params["held_asset_graspable_offset"].pose == end.pose
+    assert strategies["start_pickup"][-1].params["keypoints"] == tuple(GRASP_KEYPOINTS.values())
+    assert strategies["start_pickup"][-1].params["keypoints"][0][0].pos == end.pos
     # The published task is untouched.
     published = _strategies(NISTRectangularPeg16RelOSCSim2RealEnvCfg())
     assert [step.func for step in published["grasp_asset_in_air"]][1:] == [
@@ -198,3 +199,96 @@ def test_reset_bank_keeps_each_keypoint_at_its_quota(monkeypatch, tmp_path):
     torch.save(blob, path)
     loaded.load(path)
     assert loaded.tags.tolist() == term.buffer.tags.tolist()
+
+
+def test_pickup_family_pinches_a_lying_peg_from_the_top_on_the_keypoint_for_its_down_face():
+    import math
+    import torch
+
+    import isaaclab.utils.math as math_utils
+
+    from uwlab_tasks.manager_based.manipulation.nist import mdp
+    from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import (
+        GRASP_KEYPOINT_SHARES,
+        GRASP_KEYPOINTS,
+        PICKUP_FINGERTIP_DEPTH,
+        PICKUP_FINGERTIP_MARGIN,
+        PICKUP_GRASP_FRACTION,
+        PICKUP_KEYPOINT_FOR_DOWN_AXIS,
+        PICKUP_PEG_HALF_SIZE,
+        PICKUP_MAX_HEIGHT,
+    )
+
+    cfg = NISTRectangularPeg16PomdpEnvCfg()
+    strategies = _strategies(cfg)
+    chain = strategies["start_pickup"]
+    assert [step.func for step in chain] == [
+        mdp.reset_object_pose_uniform,
+        mdp.settle_object_under_gravity,
+        mdp.reset_ee_pose_for_pickup,
+    ]
+    hand = chain[-1]
+    assert hand.params["shares"] == tuple(GRASP_KEYPOINT_SHARES["start_pickup"].values()) == (1 / 2, 1 / 2)
+    assert hand.params["max_height"] == PICKUP_MAX_HEIGHT == 0.11
+    assert 0.0 < hand.params["grasp_fraction"] == PICKUP_GRASP_FRACTION < 1.0
+    # Fingertips hang 9.2 mm below the grasp point, so the lowest hand is 1.7 mm up for a peg on a narrow face (8 mm
+    # half-thickness) and 4.7 mm up for a peg on a wide face (5 mm), with the 0.5 mm margin.
+    assert hand.params["rest_half_size"] == PICKUP_PEG_HALF_SIZE == (0.008, 0.005)
+    lowest = [PICKUP_FINGERTIP_DEPTH + PICKUP_FINGERTIP_MARGIN - half for half in PICKUP_PEG_HALF_SIZE]
+    assert [round(h, 4) for h in lowest] == [0.0017, 0.0047]
+    assert hand.params["reset_assets"] == ("robot", "rod", "nistboard")
+    # The step that places the hand is a keypoint step, so the reset bank keeps its keypoint quotas.
+    assert issubclass(mdp.reset_ee_pose_for_pickup, mdp.reset_ee_pose_on_grasp_keypoint)
+    acceptance = cfg.events.reset_positioning.params["acceptance_conditions"]
+    assert acceptance["pickup_start_accepted"] is mdp.pickup_start_accepted
+
+    # Resting on a narrow face (peg x down) the pads go on the wide faces (keypoint 0), and on a wide face on the narrow
+    # ones: in both cases the keypoint's closing axis must be level, across the peg and across its resting face's normal.
+    names = list(GRASP_KEYPOINTS)
+    assert PICKUP_KEYPOINT_FOR_DOWN_AXIS == (names.index("wide_faces"), names.index("narrow_faces"))
+    for down, axis in enumerate(((1.0, 0.0, 0.0), (0.0, 1.0, 0.0))):
+        offset = list(GRASP_KEYPOINTS.values())[PICKUP_KEYPOINT_FOR_DOWN_AXIS[down]][0]
+        closing = math_utils.quat_apply(torch.tensor([offset.quat]), torch.tensor([[0.0, 1.0, 0.0]]))[0]
+        assert abs(float(closing @ torch.tensor(axis))) < 1e-6  # perpendicular to the down face's normal
+        assert abs(float(closing[2])) < 1e-6  # and to the peg's long axis
+    assert math.isclose(math.degrees(hand.params["max_flat_tilt"]), 10.0)
+
+
+def test_pickup_acceptance_only_judges_pickup_candidates():
+    import torch
+    from types import SimpleNamespace
+
+    from uwlab_tasks.manager_based.manipulation.nist.mdp import events
+
+    pickup = SimpleNamespace(accepted=torch.tensor([True, False, False, True]))
+    chooser = SimpleNamespace(
+        names=["start_assembled", "start_pickup"],
+        term_samples=torch.tensor([1, 1, 0, 0]),
+        strategies={"start_pickup": [SimpleNamespace(func=pickup)]},
+    )
+    bank = SimpleNamespace(cfg=SimpleNamespace(params={"reset_term": SimpleNamespace(func=chooser)}))
+    env = SimpleNamespace(
+        device="cpu", event_manager=SimpleNamespace(get_term_cfg=lambda name: SimpleNamespace(func=bank))
+    )
+    ok = events.pickup_start_accepted(env, torch.arange(4))
+    assert ok.tolist() == [True, False, True, True]  # a rejected pickup candidate fails; other families pass
+
+
+def test_grasp_held_asset_takes_one_angle_per_environment(monkeypatch):
+    import torch
+    from types import SimpleNamespace
+
+    from uwlab_tasks.manager_based.manipulation.nist.mdp import events
+
+    written = {}
+    robot = SimpleNamespace(
+        joint_names=["finger_joint", "other"],
+        data=SimpleNamespace(joint_pos_limits=torch.tensor([[[0.0, 0.8], [0.0, 0.8]]])),
+        write_joint_position_to_sim=lambda position, joint_ids, env_ids: written.update(position=position),
+    )
+    env = SimpleNamespace(device="cpu", scene={"robot": robot})
+    monkeypatch.setattr(events.wp, "to_torch", lambda x: x)
+    coupling = {"finger_joint": 1.0, "other": -1.0}
+    events.grasp_held_asset(env, torch.arange(3), SimpleNamespace(name="robot"), coupling, theta=torch.tensor([0.1, 0.5, 0.9]))
+    # The driver angle is kept inside the joint limits and the coupled joint follows with its own sign.
+    assert torch.allclose(written["position"], torch.tensor([[0.1, -0.1], [0.5, -0.5], [0.8, -0.8]]))
