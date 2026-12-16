@@ -292,3 +292,15 @@ def test_grasp_held_asset_takes_one_angle_per_environment(monkeypatch):
     events.grasp_held_asset(env, torch.arange(3), SimpleNamespace(name="robot"), coupling, theta=torch.tensor([0.1, 0.5, 0.9]))
     # The driver angle is kept inside the joint limits and the coupled joint follows with its own sign.
     assert torch.allclose(written["position"], torch.tensor([[0.1, -0.1], [0.5, -0.5], [0.8, -0.8]]))
+
+
+def test_pomdp_task_grips_harder_than_the_base_gripper_without_changing_the_base_task():
+    from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import FINGER_STIFFNESS
+
+    cfg = NISTRectangularPeg16PomdpEnvCfg()
+    gripper = cfg.scene.robot.actuators["gripper"]
+    assert gripper.stiffness == FINGER_STIFFNESS == 68.0
+    assert gripper.damping == 5.0 and gripper.effort_limit_sim == 60.0
+    # The reset-time gain randomisation still scales the nominal value.
+    assert cfg.events.rand_gripper_gains.params["stiffness_distribution_params"] == (0.5, 2.0)
+    assert NISTRectangularPeg16RelOSCSim2RealEnvCfg().scene.robot.actuators["gripper"].stiffness == 17.0

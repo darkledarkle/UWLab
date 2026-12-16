@@ -121,6 +121,10 @@ WRIST_TZ_COUPLING_RANGE = (0.0, 0.1)  # share of the last joint's motor torque l
 # Tracking-error limit of the real torque controller (position [m], rotation [rad]).
 POSE_ERROR_CLIP = (0.05, 0.3)
 
+# Finger joint stiffness [N m/rad], nominal; the reset-time gain randomisation scales it by 0.5-2x (log-uniform).
+# Measured at touch: about 60 N clamp per pad (the base 17 gave about 16 N and let the peg swing in the pads).
+FINGER_STIFFNESS = 68.0
+
 
 def _wrist_obs(component: str, noise: dict, coupling_range: tuple[float, float]) -> ObsTerm:
     return ObsTerm(
@@ -331,3 +335,9 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.rewards.success_reward.weight *= per_step
         self.rewards.fail.weight *= per_step * FAIL_PENALTY_SCALE
         self.actions.arm.pose_error_clip = POSE_ERROR_CLIP
+        self.scene.robot = self.scene.robot.replace(
+            actuators={
+                **self.scene.robot.actuators,
+                "gripper": self.scene.robot.actuators["gripper"].replace(stiffness=FINGER_STIFFNESS),
+            }
+        )
