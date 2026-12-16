@@ -118,6 +118,9 @@ WRIST_TORQUE_NOISE = {"white_std": 0.002, "bias_std": 0.02, "drift_std": 0.002, 
 WRIST_GAIN_RANGE = (0.9, 1.1)  # not measured; from the datasheet accuracy
 WRIST_TZ_COUPLING_RANGE = (0.0, 0.1)  # share of the last joint's motor torque left in torque z
 
+# Tracking-error limit of the real torque controller (position [m], rotation [rad]).
+POSE_ERROR_CLIP = (0.05, 0.3)
+
 
 def _wrist_obs(component: str, noise: dict, coupling_range: tuple[float, float]) -> ObsTerm:
     return ObsTerm(
@@ -327,3 +330,4 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.sim.render_interval = CONTROL_DECIMATION
         self.rewards.success_reward.weight *= per_step
         self.rewards.fail.weight *= per_step * FAIL_PENALTY_SCALE
+        self.actions.arm.pose_error_clip = POSE_ERROR_CLIP

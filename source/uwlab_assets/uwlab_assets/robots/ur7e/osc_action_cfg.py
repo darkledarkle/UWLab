@@ -42,6 +42,12 @@ class RelCartesianOSCActionCfg(ActionTermCfg):
     input_clip: tuple[float, float] | None = None
     """Optional symmetric clip range for scaled actions."""
 
+    pose_error_clip: tuple[float, float] | None = None
+    """Optional limit on the tracking error fed to the PD law, as (position [m], rotation [rad]) per axis.
+
+    Bounds the commanded task-space force the way the real torque controller does.
+    """
+
     motion_stiffness: tuple[float, float, float, float, float, float] = (200.0, 200.0, 200.0, 3.0, 3.0, 3.0)
     """Task-space stiffness Kp for [x, y, z, rx, ry, rz]."""
 

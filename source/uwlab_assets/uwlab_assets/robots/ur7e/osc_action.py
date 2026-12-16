@@ -70,6 +70,11 @@ class RelCartesianOSCAction(ActionTerm):
 
         # Action scaling
         self._scale = torch.tensor(cfg.scale_xyz_axisangle, device=self.device, dtype=torch.float32)
+        self._pose_error_clip = (
+            None
+            if cfg.pose_error_clip is None
+            else torch.tensor([cfg.pose_error_clip[0]] * 3 + [cfg.pose_error_clip[1]] * 3, device=self.device)
+        )
         if cfg.input_clip is not None:
             self._input_clip = torch.tensor(cfg.input_clip, device=self.device, dtype=torch.float32)
         else:
@@ -145,6 +150,8 @@ class RelCartesianOSCAction(ActionTerm):
         quat_error = math_utils.quat_mul(self._ee_quat_des, math_utils.quat_inv(ee_quat_b))
         axis_angle_error = math_utils.axis_angle_from_quat(quat_error)
         pose_error = torch.cat([pos_error, axis_angle_error], dim=-1)  # (N, 6)
+        if self._pose_error_clip is not None:
+            pose_error = torch.clamp(pose_error, -self._pose_error_clip, self._pose_error_clip)
 
         # PD control: tau = J^T @ (Kp * err + Kd * (-vel))
         vel_error = -ee_vel
