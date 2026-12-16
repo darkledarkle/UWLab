@@ -314,3 +314,19 @@ def test_pomdp_task_adds_torsional_friction_to_the_robot_contacts_only_in_this_t
 
     assert condims(NISTRectangularPeg16PomdpEnvCfg()) == [4]
     assert condims(NISTRectangularPeg16RelOSCSim2RealEnvCfg()) == []
+
+
+def test_pomdp_task_limits_the_finger_speed_without_changing_the_base_task():
+    from isaaclab.envs.mdp.actions import BinaryJointPositionActionCfg
+    from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_rgb_env_cfg import (
+        NISTRectangularPeg16PomdpRGBEnvCfg,
+    )
+
+    for cfg in (NISTRectangularPeg16PomdpEnvCfg(), NISTRectangularPeg16PomdpRGBEnvCfg()):
+        gripper = cfg.actions.gripper
+        assert gripper.speed_limit == 0.77
+        assert gripper.speed_limit_scale_range == (0.9, 1.1)
+        assert gripper.open_command_expr == {"finger_joint": 0.0}
+        assert gripper.close_command_expr == {"finger_joint": 0.785398}
+    published = NISTRectangularPeg16RelOSCSim2RealEnvCfg().actions.gripper
+    assert type(published) is BinaryJointPositionActionCfg and not hasattr(published, "speed_limit")

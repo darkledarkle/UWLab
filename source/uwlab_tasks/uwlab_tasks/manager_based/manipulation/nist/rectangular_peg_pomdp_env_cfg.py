@@ -13,6 +13,7 @@ from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import JointWrenchSensorCfg
 from isaaclab.utils import configclass
 from isaaclab_newton.sim.schemas import MujocoCollisionCfg
+from uwlab_assets.robots.ur7e_robotiq_gripper import RateLimitedBinaryJointPositionActionCfg
 
 from . import mdp as v2_mdp
 from .assembly_keypoints import (
@@ -125,6 +126,9 @@ POSE_ERROR_CLIP = (0.05, 0.3)
 # Finger joint stiffness [N m/rad], nominal; the reset-time gain randomisation scales it by 0.5-2x (log-uniform).
 # Measured at touch: about 60 N clamp per pad (the base 17 gave about 16 N and let the peg swing in the pads).
 FINGER_STIFFNESS = 68.0
+# Finger speed [rad/s] and its per-reset scale: the real Robotiq 2F-85 finger, as the old OmniReset preset modelled it.
+FINGER_SPEED_LIMIT = 0.77
+FINGER_SPEED_SCALE_RANGE = (0.9, 1.1)
 
 
 def _wrist_obs(component: str, noise: dict, coupling_range: tuple[float, float]) -> ObsTerm:
@@ -336,6 +340,15 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.rewards.success_reward.weight *= per_step
         self.rewards.fail.weight *= per_step * FAIL_PENALTY_SCALE
         self.actions.arm.pose_error_clip = POSE_ERROR_CLIP
+        gripper = self.actions.gripper
+        self.actions.gripper = RateLimitedBinaryJointPositionActionCfg(
+            asset_name=gripper.asset_name,
+            joint_names=gripper.joint_names,
+            open_command_expr=gripper.open_command_expr,
+            close_command_expr=gripper.close_command_expr,
+            speed_limit=FINGER_SPEED_LIMIT,
+            speed_limit_scale_range=FINGER_SPEED_SCALE_RANGE,
+        )
         # Contact dimension 4 (torsional friction) on the robot's colliders, so the flat pads resist the peg twisting about
         # the pad-to-pad line. The config layer applies it per asset, not per shape; a pad-peg contact takes the larger.
         props = self.scene.robot.spawn.collision_props

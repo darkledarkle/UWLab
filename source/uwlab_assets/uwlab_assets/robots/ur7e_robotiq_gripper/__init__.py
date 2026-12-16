@@ -4,5 +4,6 @@
 # SPDX-License-Identifier: BSD-3-Clause
 
 from .actions import *
+from .finger_action_cfg import *
 from .kinematics import *
 from .ur7e_robotiq_2f85_gripper import *
