@@ -304,3 +304,13 @@ def test_pomdp_task_grips_harder_than_the_base_gripper_without_changing_the_base
     # The reset-time gain randomisation still scales the nominal value.
     assert cfg.events.rand_gripper_gains.params["stiffness_distribution_params"] == (0.5, 2.0)
     assert NISTRectangularPeg16RelOSCSim2RealEnvCfg().scene.robot.actuators["gripper"].stiffness == 17.0
+
+
+def test_pomdp_task_adds_torsional_friction_to_the_robot_contacts_only_in_this_task():
+    def condims(cfg):
+        props = cfg.scene.robot.spawn.collision_props
+        props = props if isinstance(props, (list, tuple)) else [] if props is None else [props]
+        return [p.condim for p in props if hasattr(p, "condim")]
+
+    assert condims(NISTRectangularPeg16PomdpEnvCfg()) == [4]
+    assert condims(NISTRectangularPeg16RelOSCSim2RealEnvCfg()) == []

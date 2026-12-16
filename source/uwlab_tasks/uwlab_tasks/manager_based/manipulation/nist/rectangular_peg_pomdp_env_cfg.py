@@ -12,6 +12,7 @@ from isaaclab.managers import ObservationTermCfg as ObsTerm
 from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import JointWrenchSensorCfg
 from isaaclab.utils import configclass
+from isaaclab_newton.sim.schemas import MujocoCollisionCfg
 
 from . import mdp as v2_mdp
 from .assembly_keypoints import (
@@ -335,6 +336,13 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.rewards.success_reward.weight *= per_step
         self.rewards.fail.weight *= per_step * FAIL_PENALTY_SCALE
         self.actions.arm.pose_error_clip = POSE_ERROR_CLIP
+        # Contact dimension 4 (torsional friction) on the robot's colliders, so the flat pads resist the peg twisting about
+        # the pad-to-pad line. The config layer applies it per asset, not per shape; a pad-peg contact takes the larger.
+        props = self.scene.robot.spawn.collision_props
+        self.scene.robot.spawn.collision_props = [
+            *(props if isinstance(props, (list, tuple)) else [] if props is None else [props]),
+            MujocoCollisionCfg(condim=4),
+        ]
         self.scene.robot = self.scene.robot.replace(
             actuators={
                 **self.scene.robot.actuators,
