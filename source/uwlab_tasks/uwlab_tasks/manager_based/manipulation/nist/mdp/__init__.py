@@ -18,6 +18,7 @@ from .events import (  # noqa: F401
     reset_ee_pose_on_held_grasp,
     reset_ee_pose_uniform,
     reset_held_asset_in_gripper,
+    reset_held_asset_in_gripper_on_keypoint,
     reset_held_asset_on_fixed_asset,
     reset_object_pose_uniform,
     reset_strategy_chooser,

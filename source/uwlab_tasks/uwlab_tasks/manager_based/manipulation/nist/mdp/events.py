@@ -332,8 +332,7 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
     ) -> None:
         if isinstance(env_ids, slice):
             env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
-        choice = torch.multinomial(self.shares, len(env_ids), replacement=True)
-        self.keypoint_samples[env_ids] = choice
+        choice = self._draw_keypoints(env_ids)
         for i, (grasp_offset, theta) in enumerate(keypoints):
             ids = env_ids[choice == i]
             if ids.numel() == 0:
@@ -345,6 +344,12 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
                 tilts = (max_asset_tilt, max_grasp_angle, top_side)
                 self._pivot_grasp(env, ids, grasp_offset, gripper_grasp_offset, *tilts, ik_iterations)
             grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
+
+    def _draw_keypoints(self, env_ids: torch.Tensor) -> torch.Tensor:
+        """Draw a keypoint index for each environment and remember it as the environment's latest candidate."""
+        choice = torch.multinomial(self.shares, len(env_ids), replacement=True)
+        self.keypoint_samples[env_ids] = choice
+        return choice
 
     def _pivot_grasp(
         self,
@@ -393,6 +398,42 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
         hand_to_grasp = gripper_grasp_offset.quat_t(device).expand(n, -1)
         quat_w = math_utils.quat_mul(hand_quat, math_utils.quat_inv(hand_to_grasp))
         self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
+
+
+class reset_held_asset_in_gripper_on_keypoint(reset_ee_pose_on_grasp_keypoint):
+    """Draw one grasp keypoint per environment, put the asset in the hand there and set the fingers to its touch angle.
+
+    The hand stays where an earlier step put it; this is :func:`reset_held_asset_in_gripper` with the drawn keypoint as
+    the grasp frame. The balanced reset bank counts its draw like that of :class:`reset_ee_pose_on_grasp_keypoint`.
+    """
+
+    def __call__(
+        self,
+        env: ManagerBasedEnv,
+        env_ids: torch.Tensor,
+        robot_ik_cfg: SceneEntityCfg,
+        holding_body_cfg: SceneEntityCfg,
+        held_asset_cfg: SceneEntityCfg,
+        keypoints: tuple[tuple[Offset, float], ...],
+        shares: tuple[float, ...],
+        gripper_grasp_offset: Offset,
+        gripper_coupling: dict[str, float],
+        held_asset_inhand_range: dict[str, tuple[float, float]] | None = None,
+        symmetry_id: str | None = None,
+        pose_range: dict[str, tuple[float, float]] | None = None,  # unused: the hand is already placed
+    ) -> None:
+        if isinstance(env_ids, slice):
+            env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+        choice = self._draw_keypoints(env_ids)
+        for i, (grasp_offset, theta) in enumerate(keypoints):
+            ids = env_ids[choice == i]
+            if ids.numel() == 0:
+                continue
+            reset_held_asset_in_gripper(
+                env, ids, holding_body_cfg, held_asset_cfg, grasp_offset, gripper_grasp_offset,
+                held_asset_inhand_range, symmetry_id,
+            )  # fmt: skip
+            grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
 
 
 def held_object_in_workspace(env: ManagerBasedEnv, env_ids: torch.Tensor, max_height: float = 1.0) -> torch.Tensor:

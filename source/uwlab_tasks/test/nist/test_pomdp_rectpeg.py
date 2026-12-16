@@ -48,15 +48,25 @@ def _strategies(cfg):
     return cfg.events.reset_positioning.params["reset_term"].params["strategies"]
 
 
-def test_pomdp_task_starts_the_closed_families_at_the_touch_angle():
+def test_pomdp_task_starts_the_closed_families_at_the_touch_angle_of_their_keypoint():
     from uwlab_tasks.manager_based.manipulation.nist import mdp
+    from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import GRASP_KEYPOINTS
 
     strategies = _strategies(NISTRectangularPeg16PomdpEnvCfg())
     assert set(strategies) == {"grasp_asset_in_air", "start_assembled", "start_grasped", "start_random", "start_pickup"}
-    for family in ("start_assembled", "start_grasped"):
-        close = strategies[family][-1]
-        assert close.func is mdp.grasp_held_asset
-        assert close.params["theta_range"] == (0.699132, 0.699132)
+    # The drawn keypoint's step sets the fingers to that keypoint's touch angle: wide faces 0.699132, narrow 0.647103.
+    assert [theta for _, theta in GRASP_KEYPOINTS.values()] == [0.699132, 0.647103]
+    for family, func in (
+        ("start_assembled", mdp.reset_ee_pose_on_grasp_keypoint),
+        ("start_grasped", mdp.reset_held_asset_in_gripper_on_keypoint),
+    ):
+        step = strategies[family][-1]
+        assert step.func is func
+        assert step.params["keypoints"] == tuple(GRASP_KEYPOINTS.values())
+        assert step.params["gripper_coupling"]
+        assert not any(s.func is mdp.grasp_held_asset for s in strategies[family])  # the keypoint step closes the hand
+    # start_pickup keeps the end grasp and has no keypoint step.
+    assert strategies["start_pickup"][-1].func is mdp.reset_ee_pose_for_pickup
     # The published task keeps its uniformly random aperture.
     published = _strategies(NISTRectangularPeg16RelOSCSim2RealEnvCfg())
     assert all("theta_range" not in chain[-1].params for chain in published.values())
@@ -75,6 +85,8 @@ def test_pomdp_task_has_one_grasp_keypoint_per_pair_of_faces():
 
     assert list(GRASP_KEYPOINTS) == ["wide_faces", "narrow_faces"]
     assert GRASP_KEYPOINT_SHARES == {
+        "start_assembled": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
+        "start_grasped": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
         "grasp_asset_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
         "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     }
@@ -95,7 +107,7 @@ def test_pomdp_task_has_one_grasp_keypoint_per_pair_of_faces():
     assert GRASP_KEYPOINTS["wide_faces"][0].pos == GRASP_KEYPOINTS["narrow_faces"][0].pos == RECTANGULAR_PEG_16MM.grasp_offset.pos
 
 
-def test_pomdp_task_uses_both_keypoints_only_for_the_in_air_families():
+def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
     import math
 
     from uwlab_tasks.manager_based.manipulation.nist import mdp
@@ -124,14 +136,19 @@ def test_pomdp_task_uses_both_keypoints_only_for_the_in_air_families():
         assert hand.params["max_asset_tilt"] == tilts[family]
         assert hand.params["max_grasp_angle"] == MAX_GRASP_ANGLE
         assert hand.params["top_side"] == HAND_TOP_SIDE == -1.0  # the wrist camera sits on the hand's -x side
-    # The other families hold the peg by its end only.
-    assert [step.func for step in strategies["start_assembled"]][1:] == [
-        mdp.reset_ee_pose_on_held_grasp,
-        mdp.grasp_held_asset,
-    ]
-    assert strategies["start_assembled"][1].params["held_asset_graspable_offset"].pose == end.pose
-    assert strategies["start_grasped"][1].func is mdp.reset_held_asset_in_gripper
-    assert strategies["start_grasped"][1].params["held_asset_graspable_offset"].pose == end.pose
+    # The two closed families also draw one keypoint each, at the same shares; the hand hovers at the peg's end.
+    for family, func in (
+        ("start_assembled", mdp.reset_ee_pose_on_grasp_keypoint),
+        ("start_grasped", mdp.reset_held_asset_in_gripper_on_keypoint),
+    ):
+        step = strategies[family][-1]
+        assert step.func is func
+        assert step.params["keypoints"] == tuple(GRASP_KEYPOINTS.values())
+        assert step.params["shares"] == (1 / 2, 1 / 2)
+    assert strategies["start_assembled"][-1].params["gripper_grasp_offset"] == hand.params["gripper_grasp_offset"]
+    assert [step.func for step in strategies["start_grasped"]][-1] is mdp.reset_held_asset_in_gripper_on_keypoint
+    # Only start_pickup holds the peg by its end alone, with no keypoint step.
+    assert not any(isinstance(step.params.get("keypoints"), tuple) for step in strategies["start_pickup"])
     assert strategies["start_pickup"][-1].func is mdp.reset_ee_pose_for_pickup
     assert strategies["start_pickup"][-1].params["held_asset_graspable_offset"].pose == end.pose
     # The published task is untouched.

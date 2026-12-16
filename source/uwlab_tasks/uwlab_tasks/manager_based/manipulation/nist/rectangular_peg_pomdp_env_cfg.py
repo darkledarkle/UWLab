@@ -50,8 +50,10 @@ GRASP_KEYPOINTS = {
     "wide_faces": (RECTANGULAR_PEG_16MM.grasp_offset, GRASP_START_THETA),
     "narrow_faces": (RECTANGULAR_PEG_16MM_NARROW_FACE_GRASP, RECTANGULAR_PEG_16MM_NARROW_FACE_TOUCH_THETA),
 }
-# Share of each keypoint among the banked states of the two in-air families; the other families use "wide_faces".
+# Share of each keypoint among the banked states of the families that draw one; the others use "wide_faces".
 GRASP_KEYPOINT_SHARES = {
+    "start_assembled": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
+    "start_grasped": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     "grasp_asset_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
 }
@@ -143,20 +145,46 @@ def _make_reset_positioning() -> EventTerm:
     )
     # The published families aim the hand at the peg in world axes, which only fits a wide-open gripper.
     strategies = term.params["reset_term"].params["strategies"]
-    # Near the board the hand takes the end keypoint, which keeps the fingers clear of the board.
+    # Near the board the hand takes a keypoint at the peg's end, which keeps the fingers clear of the board. That step
+    # also sets the fingers, to the drawn keypoint's angle.
     chain = strategies["start_assembled"]
     index = next(i for i, step in enumerate(chain) if step.func is v2_mdp.reset_ee_pose_uniform)
-    chain[index] = EventTerm(
-        func=v2_mdp.reset_ee_pose_on_held_grasp,
-        mode="reset",
-        params={
-            "robot_ik_cfg": SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY),
-            "held_asset_cfg": SceneEntityCfg("rod"),
-            "held_asset_graspable_offset": RECTANGULAR_PEG_16MM.grasp_offset,
-            "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
-            "ik_iterations": 25,
-        },
-    )
+    chain[index : index + 2] = [
+        EventTerm(
+            func=v2_mdp.reset_ee_pose_on_grasp_keypoint,
+            mode="reset",
+            params={
+                "robot_ik_cfg": SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY),
+                "held_asset_cfg": SceneEntityCfg("rod"),
+                "keypoints": tuple(GRASP_KEYPOINTS.values()),
+                "shares": tuple(GRASP_KEYPOINT_SHARES["start_assembled"][name] for name in GRASP_KEYPOINTS),
+                "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
+                "gripper_coupling": UR7E_GRIPPER_COUPLING,
+                "ik_iterations": 25,
+            },
+        )
+    ]
+    # In start_grasped the hand hovers first and the peg is then placed in it, on the drawn keypoint.
+    chain = strategies["start_grasped"]
+    index = next(i for i, step in enumerate(chain) if step.func is v2_mdp.reset_held_asset_in_gripper)
+    place = chain[index].params
+    chain[index:] = [
+        EventTerm(
+            func=v2_mdp.reset_held_asset_in_gripper_on_keypoint,
+            mode="reset",
+            params={
+                "robot_ik_cfg": SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY),
+                "holding_body_cfg": place["holding_body_cfg"],
+                "held_asset_cfg": place["held_asset_cfg"],
+                "keypoints": tuple(GRASP_KEYPOINTS.values()),
+                "shares": tuple(GRASP_KEYPOINT_SHARES["start_grasped"][name] for name in GRASP_KEYPOINTS),
+                "gripper_grasp_offset": place["gripper_grasp_offset"],
+                "gripper_coupling": UR7E_GRIPPER_COUPLING,
+                "held_asset_inhand_range": place["held_asset_inhand_range"],
+                "symmetry_id": place["symmetry_id"],
+            },
+        )
+    ]
     # In the air the hand takes any of the keypoints. That step also sets the fingers, to the drawn keypoint's angle.
     hand_on_keypoint = EventTerm(
         func=v2_mdp.reset_ee_pose_on_grasp_keypoint,
