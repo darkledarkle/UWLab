@@ -75,9 +75,10 @@ HAND_SHIFT_RANGE = {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
 IN_AIR_PEG_RANGE = {key: ROD_AIR_RANGE[key] for key in ("x", "y", "z")}
 RANDOM_PEG_RANGE = {"x": ROD_AIR_RANGE["x"], "y": ROD_AIR_RANGE["y"], "z": (0.015, 0.15)}
 
-# Leaving the workspace with the peg costs this many times the published failure penalty, so that carrying the peg
-# out is never the cheap way to end an episode the policy cannot solve.
-FAIL_PENALTY_SCALE = 5.0
+# Leaving the workspace with the peg costs this many times the published failure penalty (0.1), so that carrying the
+# peg out is never the cheap way to end an episode the policy cannot solve. With exploration noise the action
+# penalties of a full episode add up to about 1.5, so the failure has to cost more than that; success pays 10.
+FAIL_PENALTY_SCALE = 30.0
 
 # start_pickup: the peg is dropped over the board area and left where it comes to rest, on the board or the table.
 PICKUP_UPRIGHT_FRACTION = 0.0  # every pickup start leaves the peg lying where it came to rest
