@@ -103,7 +103,14 @@ class MAPModel(MLPModel):
             raise ValueError(f"Visual groups must be (batch, cameras, patches, features) of one width: {shapes}")
         self.d_model = d_model
         super().__init__(
-            obs, obs_groups, obs_set, output_dim, hidden_dims, activation, obs_normalization, distribution_cfg
+            obs,
+            obs_groups,
+            obs_set,
+            output_dim,
+            hidden_dims=hidden_dims,
+            activation=activation,
+            obs_normalization=obs_normalization,
+            distribution_cfg=distribution_cfg,
         )
         cameras = sum(s[0] for s in shapes)
         self.pool = AttentionPool(shapes[0][-1], d_model, num_heads, num_queries, ff_dim)
