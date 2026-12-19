@@ -73,10 +73,10 @@ class WristWrench:
     """Noise-free external wrench at one joint of the robot, shared by the force and torque observation terms."""
 
     def __init__(self, env: ManagerBasedEnv, sensor, joint: int, remove_payload_gravity: bool):
-        manager = env.sim.backend_manager
-        solver = manager._solver
+        backend = env.sim.backend_manager.backend
+        solver = backend.solver
         mj = solver.mj_model
-        labels = manager.get_model().body_label
+        labels = backend.model.body_label
         mapping = solver.mjc_body_to_newton.numpy().reshape(-1, mj.nbody)[0]
         child = int(sensor._joint_child.numpy()[joint])
         # The sensing joint's child link in the solver's body list, and every body attached beyond it.
