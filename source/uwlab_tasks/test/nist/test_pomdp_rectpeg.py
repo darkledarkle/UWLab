@@ -117,18 +117,19 @@ def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
         HAND_SHIFT_RANGE,
         HAND_TOP_SIDE,
         MAX_GRASP_ANGLE,
-        RANDOM_MAX_PEG_TILT,
+        MAX_HAND_TILT,
         RANDOM_PEG_RANGE,
     )
 
     strategies = _strategies(NISTRectangularPeg16PomdpEnvCfg())
     end = RECTANGULAR_PEG_16MM.grasp_offset
-    # One in-air family spans the published in-air heights and the low, far-leaning starts.
-    tilts = {"start_random": RANDOM_MAX_PEG_TILT}
-    assert [round(math.degrees(t), 6) for t in tilts.values()] == [60.0]
+    # One in-air family spans the published in-air heights and the low starts. The hand stays near upright and the
+    # peg pivots in it up to the pickup grip's 90 degrees.
+    tilts = {"start_random": MAX_HAND_TILT}
+    assert [round(math.degrees(t), 6) for t in tilts.values()] == [30.0]
     assert RANDOM_PEG_RANGE["z"] == (0.015, 0.30)
     assert strategies["start_random"][0].params["pose_range"] == RANDOM_PEG_RANGE
-    assert round(math.degrees(MAX_GRASP_ANGLE), 6) == 45.0
+    assert round(math.degrees(MAX_GRASP_ANGLE), 6) == 90.0
     assert HAND_SHIFT_RANGE == {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
     for family in ("start_random",):
         hand = strategies[family][-1]  # the last step: it sets the fingers itself, to the drawn keypoint's angle
@@ -136,7 +137,7 @@ def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
         assert hand.params["keypoints"] == tuple(GRASP_KEYPOINTS.values())
         assert hand.params["shares"] == (1 / 2, 1 / 2)
         assert hand.params["pose_range"] == HAND_SHIFT_RANGE
-        assert hand.params["max_asset_tilt"] == tilts[family]
+        assert hand.params["max_hand_tilt"] == tilts[family]
         assert hand.params["max_grasp_angle"] == MAX_GRASP_ANGLE
         assert hand.params["top_side"] == HAND_TOP_SIDE == -1.0  # the wrist camera sits on the hand's -x side
     # The two closed families also draw one keypoint each, at the same shares; the hand hovers at the peg's end.

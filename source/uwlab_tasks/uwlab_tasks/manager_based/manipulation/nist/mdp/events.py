@@ -298,11 +298,12 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
     asset there. ``shares`` is the probability of each keypoint in a candidate, and the share of each keypoint among
     the states the balanced reset bank keeps. pose_range shifts the hand [m] along its own grasp axes.
 
-    With ``max_asset_tilt`` [rad] the step also orients the asset, about its own position. The asset's long axis
-    (grasp z) leans up to that far from vertical and the hand pivots up to ``max_grasp_angle`` [rad] off the long
-    axis, about the pads' closing axis (grasp y), which is the one way flat pads hold a pivoted asset. Asset, hand
-    and vertical share one plane at a random heading, turned so that the hand's ``top_side`` (-1 or +1 along
-    grasp x, the side the wrist camera sits on) faces up.
+    With ``max_hand_tilt`` [rad] the step also orients the asset, about its own position. The hand leans up to that
+    far from pointing straight down and pivots up to ``max_grasp_angle`` [rad] off the asset's long axis (grasp z),
+    to either side, about the pads' closing axis (grasp y), which is the one way flat pads hold a pivoted asset.
+    The asset's lean follows from the two: the hand's lean minus the pivot. Asset, hand and vertical share one
+    plane at a random heading, turned so that the hand's ``top_side`` (-1 or +1 along grasp x, the side the wrist
+    camera sits on) faces up.
     """
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
@@ -323,7 +324,7 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
         gripper_coupling: dict[str, float],
         pose_range: dict[str, tuple[float, float]] | None = None,
         ik_iterations: int = 10,
-        max_asset_tilt: float | None = None,
+        max_hand_tilt: float | None = None,
         max_grasp_angle: float = 0.0,
         top_side: float = 1.0,
     ) -> None:
@@ -334,11 +335,11 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
             ids = env_ids[choice == i]
             if ids.numel() == 0:
                 continue
-            if max_asset_tilt is None:
+            if max_hand_tilt is None:
                 hand = (robot_ik_cfg, held_asset_cfg, grasp_offset, gripper_grasp_offset, pose_range, ik_iterations)
                 super().__call__(env, ids, *hand)
             else:
-                tilts = (max_asset_tilt, max_grasp_angle, top_side)
+                tilts = (max_hand_tilt, max_grasp_angle, top_side)
                 self._pivot_grasp(env, ids, grasp_offset, gripper_grasp_offset, *tilts, ik_iterations)
             grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
 
@@ -354,12 +355,12 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
         env_ids: torch.Tensor,
         grasp_offset: Offset,
         gripper_grasp_offset: Offset,
-        max_asset_tilt: float,
+        max_hand_tilt: float,
         max_grasp_angle: float,
         top_side: float,
         ik_iterations: int,
     ) -> None:
-        """Lean the asset, pivot the hand off its long axis and put the hand there with its top side up."""
+        """Lean the hand, pivot the asset in it and put the hand there with its top side up."""
         env_ids = self._seed_arm(env, env_ids)
         n, device = len(env_ids), env.device
 
@@ -368,8 +369,8 @@ class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
 
         # Signed angles from vertical in the shared plane. The hand's sign is made positive: its lean direction
         # becomes the plane's outward direction, so the same side of the hand is always the upper one.
-        asset_tilt = uniform(max_asset_tilt)
-        hand_tilt = asset_tilt + uniform(max_grasp_angle)
+        hand_tilt = uniform(max_hand_tilt)
+        asset_tilt = hand_tilt - uniform(max_grasp_angle)
         sign = torch.where(hand_tilt < 0, -1.0, 1.0)
         asset_tilt, hand_tilt = sign * asset_tilt, sign * hand_tilt
         heading = uniform(math.pi)

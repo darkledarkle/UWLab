@@ -61,16 +61,17 @@ GRASP_KEYPOINT_SHARES = {
     "start_pickup": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
 }
 
-# The in-air family (start_random). The peg leans up to this far from tip-down [rad], grasped end up.
-RANDOM_MAX_PEG_TILT = math.radians(60.0)
-# The hand pivots up to this far off the peg's long axis [rad], in the plane of the pads; 0 is in line with the peg.
-MAX_GRASP_ANGLE = math.radians(45.0)
+# The in-air family (start_random). The hand leans up to this far from pointing straight down [rad].
+MAX_HAND_TILT = math.radians(30.0)
+# The hand pivots up to this far off the peg's long axis [rad], to either side, in the plane of the pads: 0 is in
+# line with the peg and 90 degrees is the pickup grip. The peg's lean follows: the hand's lean minus the pivot.
+MAX_GRASP_ANGLE = math.radians(90.0)
 # Side of the hand that faces up, along the hand's grasp x axis: the wrist camera's side (measured at -69 mm on x).
 HAND_TOP_SIDE = -1.0
 # Shift of the hand off the grasp point [m], along the pad width (x) and along the hand (z).
 HAND_SHIFT_RANGE = {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
 # Where the peg's tip goes; the keypoint step sets its orientation. One family covers what were two: the published
-# in-air heights (0.10-0.30 m, leaning up to 30 degrees) and the low, far-leaning starts (0.015-0.15 m, 60 degrees).
+# in-air heights (0.10-0.30 m) and the low starts (0.015-0.15 m).
 RANDOM_PEG_RANGE = {"x": ROD_AIR_RANGE["x"], "y": ROD_AIR_RANGE["y"], "z": (0.015, ROD_AIR_RANGE["z"][1])}
 
 # Leaving the workspace with the peg costs this many times the published failure penalty (0.1), so that carrying the
@@ -219,7 +220,7 @@ def _make_reset_positioning() -> EventTerm:
             "gripper_coupling": UR7E_GRIPPER_COUPLING,
             "pose_range": HAND_SHIFT_RANGE,
             "ik_iterations": 25,
-            "max_asset_tilt": RANDOM_MAX_PEG_TILT,
+            "max_hand_tilt": MAX_HAND_TILT,
             "max_grasp_angle": MAX_GRASP_ANGLE,
             "top_side": HAND_TOP_SIDE,
         },
