@@ -70,7 +70,7 @@ ensure_cuda_torch() {
         tv_ver="0.26.0"
         cuda_ver="130"
     else
-        # Isaac Sim 6.2 (Isaac Lab 3.0) requires torch==2.11.0. Its default
+        # Isaac Sim 6.3 (Isaac Lab 3.1) requires torch==2.11.0. Its default
         # PyPI wheel is built against CUDA 13.0 and silently yields
         # torch.cuda.is_available() == False on CUDA 12.x drivers, so this pin is
         # re-applied after the Isaac Lab install below (the +cu128 suffix check
@@ -479,6 +479,7 @@ print_help () {
     echo -e "\noptional arguments:"
     echo -e "\t-h, --help           Display the help content."
     echo -e "\t-i, --install [LIB]  Install the extensions inside UW Lab and learning frameworks as extra dependencies. Default is 'all'."
+    echo -e "\t                     UWLAB_ISAACLAB_EXTRAS=teleop adds Isaac Lab's teleoperation and demo-recording packages."
     echo -e "\t-f, --format         Run pre-commit to format the code and check lints."
     echo -e "\t-p, --python         Run the python executable provided by Isaac Sim or virtual environment (if active)."
     echo -e "\t-s, --sim            Run the simulator executable (isaac-sim.sh) provided by Isaac Sim."
@@ -535,7 +536,7 @@ while [[ $# -gt 0 ]]; do
             # (isaaclab_rl's cfg schema follows the rsl-rl API), so the commit here
             # and the rsl-rl-lib commit in source/uwlab_rl/setup.py must be bumped
             # as a pair. Override for experiments with UWLAB_ISAACLAB_COMMIT=<sha>.
-            ISAACLAB_COMMIT="${UWLAB_ISAACLAB_COMMIT:-b03345bbf2c9a54eb03f9bd823ae19c0ca3a014e}"  # 3.0.0
+            ISAACLAB_COMMIT="${UWLAB_ISAACLAB_COMMIT:-6f9efb5577de105cc0e4a56699ec10ec19004c33}"  # release/3.1.0, 2026-12-18
             echo "[INFO] Installing upstream IsaacLab (pinned ${ISAACLAB_COMMIT:0:9}) in editable mode into ${UWLAB_PATH}/_isaaclab ..."
             repo_root="${UWLAB_PATH}/_isaaclab/IsaacLab"
             mkdir -p "${UWLAB_PATH}/_isaaclab"
@@ -562,7 +563,7 @@ while [[ $# -gt 0 ]]; do
                 exit 1
             fi
             # Isaac Lab 3.0 splits the core into per-backend packages; isaaclab
-            # imports isaaclab_physx/isaaclab_newton/isaaclab_ov at runtime, so all
+            # imports isaaclab_isaacsim/isaaclab_newton/isaaclab_ov at runtime, so all
             # of them are required even for a single-backend install.
             requirements_file=$(mktemp)
             overrides_file=$(mktemp)
@@ -570,6 +571,7 @@ while [[ $# -gt 0 ]]; do
             isaacsim_extra="isaacsim"
             [ "${python_exe}" = "${UWLAB_PATH}/_isaac_sim/python.sh" ] && isaacsim_extra=""
             "${python_exe}" - "${repo_root}" "${UWLAB_PATH}" "${2:-all}" "${overrides_file}" "${isaacsim_extra}" > "${requirements_file}" <<'PY'
+import os
 import platform
 import re
 import sys
@@ -585,9 +587,13 @@ sources = metadata["tool"]["uv"]["sources"]
 overrides = metadata["tool"]["uv"].get("override-dependencies", [])
 commit = re.search(r'RSL_RL_COMMIT = "([0-9a-f]+)"', (uwlab_root / "source/uwlab_rl/setup.py").read_text()).group(1)
 overrides.append(f"rsl-rl-lib @ git+https://github.com/UW-Lab/rsl_rl.git@{commit}")
+# Isaac Lab 3.1 depends on rsl-rl-lib-extras, which ships the same rsl_rl package; a marker that never holds drops it
+overrides.append("rsl-rl-lib-extras ; python_version < '3'")
 Path(sys.argv[4]).write_text("\n".join(overrides) + "\n")
 requirements = list(project["dependencies"])
-for extra in filter(None, (sys.argv[5], "video", "ovrtx")):  # ovrtx: Kit-free RGB rendering for RGB DAgger
+# UWLAB_ISAACLAB_EXTRAS: more Isaac Lab extras, comma separated, e.g. "teleop" for the teleoperation and demo scripts
+more_extras = os.environ.get("UWLAB_ISAACLAB_EXTRAS", "").split(",")
+for extra in filter(None, (sys.argv[5], "video", "ovrtx", *more_extras)):  # ovrtx: Kit-free RGB rendering for RGB DAgger
     requirements.extend(project["optional-dependencies"][extra])
 if framework not in ("all", "none", "rsl-rl"):
     requirements.extend(project["optional-dependencies"][framework])

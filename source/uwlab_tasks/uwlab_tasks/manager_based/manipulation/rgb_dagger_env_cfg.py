@@ -7,13 +7,14 @@
 
 * :class:`TwoCameraRGBDAggerObservationsCfg`: the student's proprio and image groups and the pose targets, next to the
   teacher's observations.
-* :class:`RGBDAggerSceneCfg`: the side and wrist cameras and the workspace curtains.
+* :class:`RGBDAggerSceneCfg`: the side and wrist cameras, the workspace curtains and the lights.
 * :class:`VisualDREventsCfg`: the visual domain randomization (terms in :mod:`kitless_visual_dr`).
 """
 
 from dataclasses import MISSING
 
 import isaaclab.envs.mdp as base_mdp
+import isaaclab.sim as sim_utils
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.managers import ObservationGroupCfg as ObsGroup
@@ -120,7 +121,7 @@ class TwoCameraRGBDAggerObservationsCfg(Sim2RealObservationsCfg):
             getattr(self.aux_target, term_name).params[param_name] = SceneEntityCfg(asset_name)
 
 
-CAMERA_EXPOSURE_EV = -12.5
+CAMERA_EXPOSURE_EV = -7.0
 """Fixed PPISP exposure offset [EV] of both cameras."""
 
 WRIST_MOUNT_POSITION_DELTA = 0.003
@@ -161,10 +162,22 @@ def _curtain(name: str) -> AssetBaseCfg:
 
 @configclass
 class RGBDAggerSceneCfg:
-    """Side and wrist cameras and the workspace curtains."""
+    """Side and wrist cameras, the workspace curtains and the lights."""
 
     side_camera = SIDE_CAMERA.copy()
     wrist_camera = WRIST_CAMERA.copy()
+    key_light = AssetBaseCfg(
+        prim_path="{ENV_REGEX_NS}/KeyLight",
+        init_state=AssetBaseCfg.InitialStateCfg(pos=(0.4, 0.0, 1.0)),
+        spawn=sim_utils.DiskLightCfg(radius=0.4, intensity=2500.0),
+    )
+    """Disk light over the workspace, below the curtain tops so it stays inside its environment."""
+    sun_light = AssetBaseCfg(
+        prim_path="/World/sunLight",
+        init_state=AssetBaseCfg.InitialStateCfg(rot=(0.0, 0.3007, 0.0, 0.9537)),
+        spawn=sim_utils.DistantLightCfg(angle=5.0, intensity=250.0),
+    )
+    """Distant light from above the open front, for cast shadows."""
     curtain_left = _curtain("curtain_left")
     curtain_back = _curtain("curtain_back")
     curtain_right = _curtain("curtain_right")
@@ -200,7 +213,7 @@ def appearance_event(*objects: str) -> EventTerm:
 
 
 def dome_light_event(light_path: str) -> EventTerm:
-    """Random HDRI, intensity, tint and rotation of the dome light at ``light_path``."""
+    """Random HDRI, intensity, tint and rotation of the dome light at ``light_path``, the scene's ambient light."""
     return EventTerm(
         func=kitless_visual_dr.randomize_usd_dome_light,
         mode="prestartup",
@@ -208,7 +221,7 @@ def dome_light_event(light_path: str) -> EventTerm:
             "light_path": light_path,
             "hdri_config_path": str(RESOURCES_DIR / "hdri_paths.yaml"),
             "num_hdris": 16,
-            "intensity_range": (1000.0, 4000.0),
+            "intensity_range": (100.0, 400.0),
             "tint_range": ((0.8, 0.8, 0.8), (1.0, 1.0, 1.0)),
         },
     )
@@ -232,6 +245,8 @@ def _camera_mount_event(name: str, position_delta: float, euler_delta_deg: float
 class VisualDREventsCfg:
     """Visual domain randomization: looks and sky light redrawn every 4 s, camera mounts jittered on reset."""
 
+    remove_asset_lights = EventTerm(func=kitless_visual_dr.deactivate_asset_lights, mode="prestartup")
+    """Dome lights inside the robot and part USDs add up across environments; the scene brings its own lights."""
     randomize_appearance: EventTerm = MISSING
     """Set with :func:`appearance_event` and the task's objects."""
     randomize_appearance_per_env = EventTerm(

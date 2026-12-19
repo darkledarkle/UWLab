@@ -82,7 +82,7 @@ import importlib.metadata as metadata
 from packaging import version
 
 # check minimum supported rsl-rl version
-RSL_RL_VERSION = "5.5.1"
+RSL_RL_VERSION = "6.1.0"
 installed_version = metadata.version("rsl-rl-lib")
 if version.parse(installed_version) < version.parse(RSL_RL_VERSION):
     cmd = [sys.executable, "-m", "pip", "install", "-e", "source/uwlab_rl[rsl-rl]"]
@@ -239,9 +239,10 @@ def _train(env_cfg, agent_cfg, log_dir, log_root_path):
     # run training; --max_iterations is the total, so a resumed run trains only the remainder
     remaining = agent_cfg.max_iterations
     if agent_cfg.resume:
-        runner.current_learning_iteration += 1
-        remaining = agent_cfg.max_iterations - runner.current_learning_iteration
-        print(f"[INFO]: Resuming at iteration {runner.current_learning_iteration}; {remaining} remaining.")
+        # RSL-RL continues after the checkpoint's iteration
+        done = 0 if runner.current_learning_iteration is None else runner.current_learning_iteration + 1
+        remaining = agent_cfg.max_iterations - done
+        print(f"[INFO]: Resuming at iteration {done}; {remaining} remaining.")
     if remaining > 0:
         runner.learn(num_learning_iterations=remaining, init_at_random_ep_len=True)
 

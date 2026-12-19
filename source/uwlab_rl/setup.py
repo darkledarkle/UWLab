@@ -28,7 +28,7 @@ INSTALL_REQUIRES = [
 PYTORCH_INDEX_URL = ["https://download.pytorch.org/whl/cu118"]
 
 # UW Lab's RSL-RL fork: distributed training, observation clipping and logger fixes.
-RSL_RL_COMMIT = "3a5d31346547884e3bf574120a6e53374ea50957"
+RSL_RL_COMMIT = "1534931153199d9b996611d7ffed717483916625"
 EXTRAS_REQUIRE = {
     "rsl-rl": [f"rsl-rl-lib @ git+https://github.com/UW-Lab/rsl_rl.git@{RSL_RL_COMMIT}"],
 }
@@ -57,7 +57,7 @@ setup(
     classifiers=[
         "Natural Language :: English",
         "Programming Language :: Python :: 3.12",
-        "Isaac Sim :: 6.2.0",
+        "Isaac Sim :: 6.3.0",
     ],
     zip_safe=False,
 )

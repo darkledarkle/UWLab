@@ -13,8 +13,11 @@ import math
 import torch
 import torch.nn as nn
 import torch.nn.functional as F
+import torchvision.models as tvm
+import torchvision.transforms.v2 as T
 from collections import deque
 from tensordict import TensorDict
+from torchvision.ops import FrozenBatchNorm2d
 from typing import TYPE_CHECKING
 
 from rsl_rl.algorithms import Distillation
@@ -31,8 +34,6 @@ if TYPE_CHECKING:
 
 def _freeze_batchnorm(module: nn.Module) -> None:
     """Replace every BatchNorm2d with a FrozenBatchNorm2d that keeps its (ImageNet) affine and running statistics."""
-    from torchvision.ops import FrozenBatchNorm2d
-
     for name, child in module.named_children():
         if isinstance(child, nn.BatchNorm2d):
             frozen = FrozenBatchNorm2d(child.num_features, eps=child.eps)
@@ -50,9 +51,6 @@ class ResNet18Encoder(nn.Module):
 
     def __init__(self, embed_dim: int = 128, pretrained_path: str = "") -> None:
         super().__init__()
-        import torchvision.models as tvm
-        import torchvision.transforms.v2 as T
-
         backbone = tvm.resnet18(weights=None)
         if pretrained_path.startswith(("http://", "https://")):  # downloaded once to the torch hub cache
             backbone.load_state_dict(
@@ -195,10 +193,13 @@ class DAggerSplit(Distillation):
         self.transition.observations = obs
         return actions
 
-    def process_env_step(self, obs: TensorDict, rewards: torch.Tensor, dones: torch.Tensor, extras: dict) -> None:
-        super().process_env_step(obs, rewards, dones, extras)
+    def process_env_step(
+        self, obs: TensorDict, rewards: torch.Tensor, dones: torch.Tensor, extras: dict
+    ) -> dict[str, torch.Tensor]:
+        step_dict = super().process_env_step(obs, rewards, dones, extras)
         if self.episode_hook is not None:
             self.episode_hook.after_step(dones, extras)
+        return step_dict
 
     def _losses(self, obs: TensorDict, teacher_mean: torch.Tensor) -> dict[str, torch.Tensor]:
         mean, std, aux = self.student.forward_heads(obs)
@@ -217,7 +218,7 @@ class DAggerSplit(Distillation):
             losses["aux"] = sum(losses[f"aux_{k}"] for k in aux)
         return losses
 
-    def update(self) -> dict[str, float]:
+    def update(self) -> tuple[dict[str, float], dict[str, float]]:
         """Minibatch behavior cloning on the training rows; the evaluation rows only report their losses."""
         self.num_updates += 1
         sums: dict[str, float] = {}
@@ -264,7 +265,10 @@ class DAggerSplit(Distillation):
         self.storage.clear()
         out = {k: sums[k] / counts[k] for k in sums}
         out.setdefault("behavior_eval", 0.0)
-        return out
+        stats = {"Optimizer/learning_rate": self.learning_rate}
+        if self.student.distribution is not None:
+            stats["Model/mean_policy_std"] = self.student.output_std.mean().item()
+        return out, stats
 
 
 class _PoolSuccess:

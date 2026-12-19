@@ -10,6 +10,7 @@ allows training to continue but does not establish physical validity. Float32 cl
 counts eventually saturate; use integer environment counts and snapshots for failures.
 """
 
+import numpy as np
 import torch
 from typing import TYPE_CHECKING
 
@@ -61,8 +62,6 @@ def mujoco_velocity_clamp_rows(solver: "SolverMuJoCo", model: "Model") -> tuple[
     With ``update_data_interval > 1`` MuJoCo-Warp integrates from its own ``qvel`` between Newton state
     syncs, so clamping only Newton's ``joint_qd`` does not bound the velocities the solver steps with.
     """
-    import numpy as np
-
     mapping = solver.mjc_dof_to_newton_dof.numpy()  # (worlds, nv) -> Newton dof or -1
     starts = model.joint_qd_start.numpy()
     types = model.joint_type.numpy()
@@ -99,16 +98,16 @@ def float_arrays(data: object, nworld: int, depth: int = 0) -> list[torch.Tensor
 
 
 def clear_solver(env: "ManagerBasedRLEnv", bad: torch.Tensor) -> None:
-    data = env.sim.backend_manager._solver.mjw_data
+    data = env.sim.backend_manager.backend.solver.mjw_data
     for t in float_arrays(data, data.nworld):
         t.masked_fill_(bad[: data.nworld].view(-1, *([1] * (t.ndim - 1))) & ~torch.isfinite(t), 0.0)
 
 
 def equality(env: "ManagerBasedRLEnv", env_ids: torch.Tensor | None) -> None:
-    manager = env.sim.backend_manager
+    backend = env.sim.backend_manager.backend
     for a in (
-        manager._solver.mjw_model.eq_solref,
-        getattr(getattr(manager.get_model(), "mujoco", None), "eq_solref", None),
+        backend.solver.mjw_model.eq_solref,
+        getattr(getattr(backend.model, "mujoco", None), "eq_solref", None),
     ):
         if a is not None:
             t = wp.to_torch(a)

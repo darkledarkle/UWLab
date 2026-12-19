@@ -245,6 +245,12 @@ def test_checkpoint_restores_gravity_curriculum_and_sgs(monkeypatch, tmp_path):
     assert gravity.difficulty_frac == 0.6 and gravity.published == 1
     torch.testing.assert_close(reset.success_rate, torch.tensor([0.2, 0.7, 0.9]))
 
+    # Played with env.curriculum.gravity=null: the saved gravity is skipped and the SGS rates still load.
+    fixed, _, reset = env(torch.zeros(4), 0.0, torch.full((3,), 0.5))
+    fixed.unwrapped.curriculum_manager.cfg.gravity = None
+    runner(fixed).load(str(path))
+    torch.testing.assert_close(reset.success_rate, torch.tensor([0.2, 0.7, 0.9]))
+
 
 def test_checkpoint_keeps_sgs_success_windows(monkeypatch, tmp_path):
     from types import SimpleNamespace
@@ -448,7 +454,11 @@ def test_solver_cleanup_only_touches_invalid_values_in_failed_worlds():
     data = SimpleNamespace(
         nworld=2, state=wp.array([[float("nan"), 2.0], [float("nan"), 3.0]], dtype=wp.float32, device="cpu")
     )
-    env = SimpleNamespace(sim=SimpleNamespace(backend_manager=SimpleNamespace(_solver=SimpleNamespace(mjw_data=data))))
+    env = SimpleNamespace(
+        sim=SimpleNamespace(
+            backend_manager=SimpleNamespace(backend=SimpleNamespace(solver=SimpleNamespace(mjw_data=data)))
+        )
+    )
     clear_solver(env, torch.tensor([True, False]))
     actual = wp.to_torch(data.state)
     torch.testing.assert_close(actual[0], torch.tensor([0.0, 2.0]))
