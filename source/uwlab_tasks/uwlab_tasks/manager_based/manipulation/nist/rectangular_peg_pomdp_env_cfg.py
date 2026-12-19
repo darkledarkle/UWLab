@@ -56,14 +56,12 @@ GRASP_KEYPOINTS = {
 GRASP_KEYPOINT_SHARES = {
     "start_assembled": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     "start_grasped": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
-    "grasp_asset_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     # Pinching a lying peg from the top: on a wide face it is held by its narrow faces and the other way round.
     "start_pickup": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
 }
 
-# The two in-air families. The peg leans up to this far from tip-down [rad], grasped end up.
-IN_AIR_MAX_PEG_TILT = math.radians(30.0)
+# The in-air family (start_random). The peg leans up to this far from tip-down [rad], grasped end up.
 RANDOM_MAX_PEG_TILT = math.radians(60.0)
 # The hand pivots up to this far off the peg's long axis [rad], in the plane of the pads; 0 is in line with the peg.
 MAX_GRASP_ANGLE = math.radians(45.0)
@@ -71,9 +69,9 @@ MAX_GRASP_ANGLE = math.radians(45.0)
 HAND_TOP_SIDE = -1.0
 # Shift of the hand off the grasp point [m], along the pad width (x) and along the hand (z).
 HAND_SHIFT_RANGE = {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
-# Where the peg's tip goes; the keypoint step sets its orientation. start_random is the low, far-leaning family.
-IN_AIR_PEG_RANGE = {key: ROD_AIR_RANGE[key] for key in ("x", "y", "z")}
-RANDOM_PEG_RANGE = {"x": ROD_AIR_RANGE["x"], "y": ROD_AIR_RANGE["y"], "z": (0.015, 0.15)}
+# Where the peg's tip goes; the keypoint step sets its orientation. One family covers what were two: the published
+# in-air heights (0.10-0.30 m, leaning up to 30 degrees) and the low, far-leaning starts (0.015-0.15 m, 60 degrees).
+RANDOM_PEG_RANGE = {"x": ROD_AIR_RANGE["x"], "y": ROD_AIR_RANGE["y"], "z": (0.015, ROD_AIR_RANGE["z"][1])}
 
 # Leaving the workspace with the peg costs this many times the published failure penalty (0.1), so that carrying the
 # peg out is never the cheap way to end an episode the policy cannot solve. With exploration noise the action
@@ -216,19 +214,18 @@ def _make_reset_positioning() -> EventTerm:
             "robot_ik_cfg": SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY),
             "held_asset_cfg": SceneEntityCfg("rod"),
             "keypoints": tuple(GRASP_KEYPOINTS.values()),
-            "shares": tuple(GRASP_KEYPOINT_SHARES["grasp_asset_in_air"][name] for name in GRASP_KEYPOINTS),
+            "shares": tuple(GRASP_KEYPOINT_SHARES["start_random"][name] for name in GRASP_KEYPOINTS),
             "gripper_grasp_offset": GRIPPER_GRASP_OFFSET,
             "gripper_coupling": UR7E_GRIPPER_COUPLING,
             "pose_range": HAND_SHIFT_RANGE,
             "ik_iterations": 25,
-            "max_asset_tilt": IN_AIR_MAX_PEG_TILT,
+            "max_asset_tilt": RANDOM_MAX_PEG_TILT,
             "max_grasp_angle": MAX_GRASP_ANGLE,
             "top_side": HAND_TOP_SIDE,
         },
     )
-    place_peg = strategies["grasp_asset_in_air"][0]
-    place_peg = place_peg.replace(params={**place_peg.params, "pose_range": IN_AIR_PEG_RANGE, "symmetry_id": None})
-    strategies["grasp_asset_in_air"] = [place_peg, hand_on_keypoint]
+    # The published in-air family is covered by start_random.
+    del strategies["grasp_asset_in_air"]
     strategies["start_random"] = [
         EventTerm(
             func=v2_mdp.reset_object_pose_uniform,
@@ -241,13 +238,7 @@ def _make_reset_positioning() -> EventTerm:
                 "symmetry_id": None,
             },
         ),
-        hand_on_keypoint.replace(
-            params={
-                **hand_on_keypoint.params,
-                "shares": tuple(GRASP_KEYPOINT_SHARES["start_random"][name] for name in GRASP_KEYPOINTS),
-                "max_asset_tilt": RANDOM_MAX_PEG_TILT,
-            }
-        ),
+        hand_on_keypoint,
     ]
     arm_ik = SceneEntityCfg("robot", joint_names=_UR7E_ARM_JOINTS, body_names=_UR7E_EE_BODY)
     # Rejects a peg that did not come to rest (the settle step parks it high above the scene).
