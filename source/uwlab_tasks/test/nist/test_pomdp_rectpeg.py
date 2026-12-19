@@ -300,7 +300,7 @@ def test_pomdp_task_grips_harder_than_the_base_gripper_without_changing_the_base
     cfg = NISTRectangularPeg16PomdpEnvCfg()
     gripper = cfg.scene.robot.actuators["gripper"]
     assert gripper.stiffness == FINGER_STIFFNESS == 68.0
-    assert gripper.damping == 5.0 and gripper.effort_limit_sim == 60.0
+    assert gripper.damping == 5.0 and gripper.joint_effort_limit == 60.0
     # The reset-time gain randomisation still scales the nominal value.
     assert cfg.events.rand_gripper_gains.params["stiffness_distribution_params"] == (0.5, 2.0)
     assert NISTRectangularPeg16RelOSCSim2RealEnvCfg().scene.robot.actuators["gripper"].stiffness == 17.0
