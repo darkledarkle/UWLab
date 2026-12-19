@@ -103,6 +103,8 @@ class dino_patch_features(ManagerTermBase):
             ids = None
             if live is not None and self.debug_images is None:
                 ids = live[:, index].nonzero(as_tuple=True)[0]
+                if ids.numel() == 0:
+                    continue  # every camera is frozen this step: nothing to encode
                 rgb = rgb[ids]
             image = rgb.permute(0, 3, 1, 2).float() / 255.0
             if self.exposure:
