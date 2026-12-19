@@ -30,14 +30,13 @@ class randomize_newton_shape_colors(ManagerTermBase):
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
-        from isaaclab_newton.physics import NewtonManager
-
-        self.colors = wp.to_torch(NewtonManager.get_model().shape_color)
+        model = env.sim.backend_manager.backend.model
+        self.colors = wp.to_torch(model.shape_color)
         self.groups = []  # (shape ids (num_envs, k), dark (3,), bright (3,), tint)
         patterns = [re.compile(pattern) for pattern in cfg.params["surfaces"]]
         ids = [[[] for _ in range(env.num_envs)] for _ in patterns]
         root = re.compile(r"/World/envs/env_(\d+)/(.*)")
-        for shape, label in enumerate(NewtonManager.get_model().shape_label):  # one pass: labels grow with num_envs
+        for shape, label in enumerate(model.shape_label):  # one pass: labels grow with num_envs
             found = root.match(label or "")
             if found:
                 for rows, pattern in zip(ids, patterns):
