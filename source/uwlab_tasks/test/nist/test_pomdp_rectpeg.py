@@ -233,7 +233,7 @@ def test_pickup_family_pinches_a_lying_peg_from_the_top_on_the_keypoint_for_its_
     hand = chain[-1]
     assert hand.params["shares"] == tuple(GRASP_KEYPOINT_SHARES["start_pickup"].values()) == (1 / 2, 1 / 2)
     assert hand.params["max_height"] == PICKUP_MAX_HEIGHT == 0.11
-    assert 0.0 < hand.params["grasp_fraction"] == PICKUP_GRASP_FRACTION < 1.0
+    assert hand.params["grasp_fraction"] == PICKUP_GRASP_FRACTION == 0.5  # half start down at the grasp
     # Fingertips hang 9.2 mm below the grasp point, so the lowest hand is 1.7 mm up for a peg on a narrow face (8 mm
     # half-thickness) and 4.7 mm up for a peg on a wide face (5 mm), with the 0.5 mm margin.
     assert hand.params["rest_half_size"] == PICKUP_PEG_HALF_SIZE == (0.008, 0.005)

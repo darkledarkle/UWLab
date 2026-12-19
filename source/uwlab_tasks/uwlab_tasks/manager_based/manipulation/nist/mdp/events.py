@@ -563,7 +563,8 @@ class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
     ``fingertip_depth`` [m] below the grasp point, so a peg lying with its ``rest_half_size`` [m] (x, y) half-thickness
     down needs the hand that much higher for them to clear the support by ``fingertip_margin``. The driver angle is drawn uniformly between open and
     the keypoint's touch angle, so the pads straddle the peg at any height. A ``grasp_fraction`` of the candidates
-    are real grasps instead: the hand at that lowest height and the fingers at the touch angle, as in start_assembled.
+    start at the grasp instead: the hand at that lowest height, the fingers drawn the same way, so that closing them
+    is all that is left before the lift.
 
     Each candidate is then held still for ``settle_time_s`` with the arm and fingers pinned, and ``accepted`` says
     whether the peg stayed put and the hand arrived at the commanded pose; :func:`pickup_start_accepted` hands that
@@ -643,7 +644,7 @@ class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
             closing = closing * torch.where(torch.rand(n, 1, device=device) < 0.5, -1.0, 1.0)  # either hand yaw fits
             across = torch.cross(closing, up, dim=-1)
             hand_quat = math_utils.quat_from_matrix(torch.stack([across, closing, up], dim=-1))
-            theta[sel] = torch.where(at_grasp[sel], touch, torch.rand(int(sel.sum()), device=device) * touch)
+            theta[sel] = torch.rand(int(sel.sum()), device=device) * touch
             cmd_pos[sel] = (grasp_pos + height.unsqueeze(1) * up)[sel]
             cmd_quat[sel] = math_utils.quat_mul(hand_quat, math_utils.quat_inv(hand_to_grasp))[sel]
         ids = env_ids[flat]

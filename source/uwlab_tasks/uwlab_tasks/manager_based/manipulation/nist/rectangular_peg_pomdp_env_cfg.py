@@ -104,7 +104,7 @@ PICKUP_MAX_HEIGHT = 0.11  # [m] the hand starts up to this far above the grasp p
 PICKUP_FINGERTIP_DEPTH = 0.0092
 PICKUP_FINGERTIP_MARGIN = 0.0005
 PICKUP_PEG_HALF_SIZE = (PEG_BOX[1][0], PEG_BOX[1][1])
-PICKUP_GRASP_FRACTION = 0.10  # share of the candidates that are real grasps: hand at its lowest, fingers at touch
+PICKUP_GRASP_FRACTION = 0.50  # share of the candidates with the hand already down at the grasp, fingers at any opening
 PICKUP_MAX_FLAT_TILT = math.radians(10.0)  # a peg tilted more than this off lying on a face is rejected
 # Accepted when, after this long with the arm and fingers pinned, the peg moved less than the first two limits and the
 # hand is within the last two of the commanded pose.
