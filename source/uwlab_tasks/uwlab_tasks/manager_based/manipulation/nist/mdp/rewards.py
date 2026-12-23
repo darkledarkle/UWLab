@@ -48,4 +48,5 @@ def joint_vel_l2_clamped(env: ManagerBasedRLEnv, asset_cfg: SceneEntityCfg = Sce
     """Penalize joint velocities (``asset_cfg.joint_ids`` only) with a clamped L2-squared kernel."""
     asset: Articulation = env.scene[asset_cfg.name]
     joint_vel = wp.to_torch(asset.data.joint_vel)[:, asset_cfg.joint_ids]
-    return torch.clamp(torch.sum(torch.square(joint_vel), dim=1), 0, 1e4)
+    # A blown-up world has NaN velocity until its reset lands; solver_blowup already ends that episode.
+    return torch.clamp(torch.nan_to_num(torch.sum(torch.square(joint_vel), dim=1), nan=0.0), 0, 1e4)
