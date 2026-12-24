@@ -22,7 +22,13 @@ import warp as wp
 from isaaclab.envs import ManagerBasedRLEnv
 
 from . import newton_speed
-from .newton_safety import clamp_mujoco_velocity, clamp_velocity, clear_solver, mujoco_velocity_clamp_rows
+from .newton_safety import (
+    clamp_mujoco_velocity,
+    clamp_velocity,
+    clear_solver,
+    mujoco_velocity_clamp_rows,
+    save_evidence,
+)
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedRLEnvCfg
@@ -146,14 +152,15 @@ class AssemblyNewtonEnv(ManagerBasedRLEnv):
         if bad.any():
             self.physics_counts["sanitized_envs"] += int(bad.sum())
             # Preserve the invalid transition before sanitizing policy inputs.
-            self.physics_evidence_dir.mkdir(parents=True, exist_ok=True)
-            torch.save(
+            save_evidence(
+                self,
+                "sanitized",
                 {
                     "ids": bad.nonzero().flatten().cpu(),
                     "reward": reward[bad].cpu(),
                     "observations": {k: v[bad].cpu() for k, v in obs.items() if isinstance(v, torch.Tensor)},
                 },
-                self.physics_evidence_dir / f"sanitized-{self.physics_counts['sanitized_envs']}.pt",
+                self.physics_counts["sanitized_envs"],
             )
             extra_reset = bad & ~(terminated | truncated)
             if extra_reset.any():

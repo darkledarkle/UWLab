@@ -115,6 +115,26 @@ def equality(env: "ManagerBasedRLEnv", env_ids: torch.Tensor | None) -> None:
             t[..., 1] = 1.0
 
 
+MAX_EVIDENCE_DUMPS = 20
+
+
+def save_evidence(env, kind: str, payload: dict, count: int) -> None:
+    """Write one rank-local evidence dump; never raise, and stop after ``MAX_EVIDENCE_DUMPS`` per kind per process."""
+    import os
+
+    dumps = env.__dict__.setdefault("_evidence_dumps", {})
+    if dumps.get(kind, 0) >= MAX_EVIDENCE_DUMPS:
+        return
+    dumps[kind] = dumps.get(kind, 0) + 1
+    try:
+        env.physics_evidence_dir.mkdir(parents=True, exist_ok=True)
+        torch.save(payload, env.physics_evidence_dir / f"{kind}-{count}-pid{os.getpid()}.pt")
+    except Exception as exc:  # a full disk or quota must not kill training
+        if not dumps.get(f"{kind}_error_logged"):
+            dumps[f"{kind}_error_logged"] = True
+            print(f"[newton_safety] {kind} evidence dump failed (training continues): {exc!r}", flush=True)
+
+
 def solver_blowup(env: "ManagerBasedRLEnv") -> torch.Tensor:
     """Terminate nonfinite robot/rigid-object states and preserve rank-local evidence."""
     robot = env.scene["robot"]
@@ -132,16 +152,16 @@ def solver_blowup(env: "ManagerBasedRLEnv") -> torch.Tensor:
     if bad.any():
         env.physics_counts["blowup_envs"] += int(bad.sum())
         ids = bad.nonzero().flatten()
-        out = env.physics_evidence_dir
-        out.mkdir(parents=True, exist_ok=True)
-        torch.save(
+        save_evidence(
+            env,
+            "blowup",
             {
                 "ids": ids.cpu(),
                 "joint_pos": q[ids].cpu(),
                 "joint_vel": v[ids].cpu(),
                 "objects": {name: state[ids].cpu() for name, state in objects.items()},
             },
-            out / f"blowup-{env.physics_counts['blowup_envs']}.pt",
+            env.physics_counts["blowup_envs"],
         )
         clear_solver(env, bad)
     return bad
