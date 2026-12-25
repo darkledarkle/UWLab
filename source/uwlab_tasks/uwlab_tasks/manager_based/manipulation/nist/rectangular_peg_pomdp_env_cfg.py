@@ -23,7 +23,14 @@ from .assembly_keypoints import (
     RECTANGULAR_PEG_16MM_NARROW_FACE_GRASP,
     RECTANGULAR_PEG_16MM_NARROW_FACE_TOUCH_THETA,
 )
-from .env_cfg import _UR7E_ARM_JOINTS, _UR7E_EE_BODY, GRIPPER_GRASP_OFFSET, ROD_AIR_RANGE, UR7E_GRIPPER_COUPLING
+from .env_cfg import (
+    _UR7E_ARM_JOINTS,
+    _UR7E_EE_BODY,
+    GRIPPER_GRASP_OFFSET,
+    NIST_BOARD_SIM2REAL_RANGE,
+    ROD_AIR_RANGE,
+    UR7E_GRIPPER_COUPLING,
+)
 from .factory_profiles import RECTANGULAR_PEG_16MM_PROFILE
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg, RectangularPeg16EventsCfg
 from .rel_osc_env_cfg import Sim2RealObservationsCfg
@@ -56,6 +63,14 @@ GRASP_KEYPOINT_SHARES = {
     "start_pickup": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
 }
 
+# Closer starts. The board's centre is drawn in a 10 x 20 cm box [m] in the robot-base frame (the published box is
+# 25 x 40 cm); the yaw range is the published one.
+BOARD_RANGE = {**NIST_BOARD_SIM2REAL_RANGE, "x": (0.375, 0.475), "y": (0.0, 0.20)}
+# The hole on the board, in the board's frame: start_in_air and start_pickup place the peg around it.
+HOLE_OFFSET = RECTANGULAR_PEG_16MM_BOARD.assembled_offset
+# Those two families draw the peg within this far [m] of the hole, in x and in y along the world axes.
+START_NEAR_HOLE = 0.10
+
 # The in-air family, start_in_air. The hand leans up to this far from pointing straight down [rad].
 MAX_HAND_TILT = math.radians(30.0)
 # The hand pivots up to this far off the peg's long axis [rad], to either side, in the plane of the pads: 0 is in
@@ -65,20 +80,26 @@ MAX_GRASP_ANGLE = math.radians(90.0)
 HAND_TOP_SIDE = -1.0
 # Shift of the hand off the grasp point [m], along the pad width (x) and along the hand (z).
 HAND_SHIFT_RANGE = {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
-# Where the peg's tip goes; the keypoint step sets its orientation. One family covers what were two: the published
-# in-air heights (0.10-0.30 m) and the low starts (0.015-0.15 m).
-IN_AIR_PEG_RANGE = {"x": ROD_AIR_RANGE["x"], "y": ROD_AIR_RANGE["y"], "z": (0.015, ROD_AIR_RANGE["z"][1])}
+# Where the peg's tip goes: x and y are offsets from the hole of that environment's board, z is the height over the
+# support plate. The keypoint step sets its orientation. One family covers what were two: the published in-air
+# heights (0.10-0.30 m) and the low starts (0.015-0.15 m).
+IN_AIR_PEG_RANGE = {
+    "x": (-START_NEAR_HOLE, START_NEAR_HOLE),
+    "y": (-START_NEAR_HOLE, START_NEAR_HOLE),
+    "z": (0.015, ROD_AIR_RANGE["z"][1]),
+}
 
 # Leaving the workspace with the peg costs this many times the published failure penalty (0.1), so that carrying the
 # peg out is never the cheap way to end an episode the policy cannot solve. With exploration noise the action
 # penalties of a full episode add up to about 1.5, so the failure has to cost more than that; success pays 10.
 FAIL_PENALTY_SCALE = 30.0
 
-# start_pickup: the peg is dropped over the board area and left where it comes to rest, on the board or the table.
+# start_pickup: the peg is dropped near the hole (x and y are offsets from it) and left where it comes to rest, on the
+# board or the table.
 PICKUP_UPRIGHT_FRACTION = 0.0  # every pickup start leaves the peg lying where it came to rest
 PICKUP_DROP_RANGE = {
-    "x": ROD_AIR_RANGE["x"],
-    "y": ROD_AIR_RANGE["y"],
+    "x": (-START_NEAR_HOLE, START_NEAR_HOLE),
+    "y": (-START_NEAR_HOLE, START_NEAR_HOLE),
     "z": (0.095, 0.12),  # clears the board at any orientation
     "roll": (-math.pi, math.pi),
     "pitch": (-math.pi, math.pi),
@@ -232,6 +253,8 @@ def _make_reset_positioning() -> EventTerm:
                 "pose_range": IN_AIR_PEG_RANGE,
                 "bottom_offset": (0.0, 0.0, 0.0),
                 "symmetry_id": None,
+                "xy_anchor_cfg": SceneEntityCfg("nistboard"),
+                "xy_anchor_offset": HOLE_OFFSET,
             },
         ),
         hand_on_keypoint,
@@ -248,6 +271,8 @@ def _make_reset_positioning() -> EventTerm:
                 "asset_cfg": SceneEntityCfg("rod"),
                 "support_cfg": SceneEntityCfg("ur5_metal_support"),
                 "pose_range": PICKUP_DROP_RANGE,
+                "xy_anchor_cfg": SceneEntityCfg("nistboard"),
+                "xy_anchor_offset": HOLE_OFFSET,
             },
         ),
         EventTerm(
@@ -319,6 +344,8 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.events.variable_gravity.params["gravity_distribution_params"] = (FULL_GRAVITY, FULL_GRAVITY)
         # Sample reset states whose success rate is near this value most often.
         self.events.reset_positioning.params["sgs_target"] = SGS_TARGET
+        # Closer starts: a smaller box for the board's centre.
+        self.events.reset_board.params["pose_range"] = BOARD_RANGE
         # 20 Hz policy. The reward manager multiplies every weight by the policy step, so per-second penalties are
         # unchanged; the two one-off terms (success, failure) are scaled back up to pay what they pay at 10 Hz.
         per_step = self.decimation / CONTROL_DECIMATION

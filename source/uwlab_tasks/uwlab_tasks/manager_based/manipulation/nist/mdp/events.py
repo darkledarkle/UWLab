@@ -95,10 +95,14 @@ def reset_object_pose_uniform(
     pose_range: dict[str, tuple[float, float]],
     bottom_offset: tuple[float, float, float] = (0.0, 0.0, 0.0),
     symmetry_id: str | None = None,
+    xy_anchor_cfg: SceneEntityCfg | None = None,
+    xy_anchor_offset: Offset | None = None,
 ) -> None:
     """Sample a world-axis pose relative to the support position.
 
     Subtract bottom_offset to place the object flush on the support; use xyzw quaternions.
+    With xy_anchor_cfg the x and y samples are world-axis offsets from that asset's root, or from xy_anchor_offset
+    on it, at its current pose; the height stays relative to the support.
     """
     if isinstance(env_ids, slice):
         env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
@@ -111,6 +115,13 @@ def reset_object_pose_uniform(
     support_pos = wp.to_torch(support.data.root_pos_w)[env_ids]
     bottom = torch.tensor(bottom_offset, device=env.device)
     positions = support_pos + samples[:, 0:3] - bottom
+    if xy_anchor_cfg is not None:
+        anchor = env.scene[xy_anchor_cfg.name]
+        if xy_anchor_offset is not None:
+            anchor_pos = xy_anchor_offset.apply(anchor)[0][env_ids]
+        else:
+            anchor_pos = wp.to_torch(anchor.data.root_pos_w)[env_ids]
+        positions[:, 0:2] = anchor_pos[:, 0:2] + samples[:, 0:2] - bottom[0:2]
     orientations = math_utils.quat_from_euler_xyz(samples[:, 3], samples[:, 4], samples[:, 5])
     if symmetry_id is not None:
         positions, orientations = sample_pose(positions, orientations, symmetry_id)

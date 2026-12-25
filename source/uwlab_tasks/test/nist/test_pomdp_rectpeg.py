@@ -129,7 +129,7 @@ def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
     # peg pivots in it up to the pickup grip's 90 degrees.
     tilts = {"start_in_air": MAX_HAND_TILT}
     assert [round(math.degrees(t), 6) for t in tilts.values()] == [30.0]
-    assert IN_AIR_PEG_RANGE["z"] == (0.015, 0.30)
+    assert IN_AIR_PEG_RANGE == {"x": (-0.10, 0.10), "y": (-0.10, 0.10), "z": (0.015, 0.30)}
     assert strategies["start_in_air"][0].params["pose_range"] == IN_AIR_PEG_RANGE
     assert round(math.degrees(MAX_GRASP_ANGLE), 6) == 90.0
     assert HAND_SHIFT_RANGE == {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
@@ -163,6 +163,82 @@ def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
         mdp.reset_ee_pose_uniform,
         mdp.grasp_held_asset,
     ]
+
+
+def test_pomdp_task_starts_close_to_the_hole_without_changing_the_base_task():
+    import math
+
+    from uwlab_tasks.manager_based.manipulation.nist.assembly_keypoints import RECTANGULAR_PEG_16MM_BOARD
+    from uwlab_tasks.manager_based.manipulation.nist.env_cfg import NIST_BOARD_SIM2REAL_RANGE
+    from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import (
+        BOARD_RANGE,
+        IN_AIR_PEG_RANGE,
+        PICKUP_DROP_RANGE,
+    )
+
+    cfg = NISTRectangularPeg16PomdpEnvCfg()
+    # The board's centre is drawn in a 10 x 20 cm box, at the published yaw.
+    assert cfg.events.reset_board.params["pose_range"] == BOARD_RANGE
+    assert BOARD_RANGE["x"] == (0.375, 0.475) and BOARD_RANGE["y"] == (0.0, 0.20)
+    assert BOARD_RANGE["yaw"] == (math.pi - math.pi / 12, math.pi + math.pi / 12)
+    base = NISTRectangularPeg16RelOSCSim2RealEnvCfg()
+    assert base.events.reset_board.params["pose_range"] == NIST_BOARD_SIM2REAL_RANGE
+    assert NIST_BOARD_SIM2REAL_RANGE["x"] == (0.3, 0.55) and NIST_BOARD_SIM2REAL_RANGE["y"] == (-0.1, 0.3)
+    # The board is placed before the families run, which read the hole's position from it.
+    names = list(cfg.events.to_dict())
+    assert names.index("reset_board") < names.index("reset_positioning")
+    # The in-air peg tip and the pickup drop are drawn within 0.10 m of the hole in x and y; heights are unchanged.
+    strategies = _strategies(cfg)
+    for family, pose_range in (("start_in_air", IN_AIR_PEG_RANGE), ("start_pickup", PICKUP_DROP_RANGE)):
+        place = strategies[family][0].params
+        assert place["pose_range"] == pose_range
+        assert pose_range["x"] == pose_range["y"] == (-0.10, 0.10)
+        assert place["xy_anchor_cfg"].name == "nistboard"
+        assert place["xy_anchor_offset"].pos == RECTANGULAR_PEG_16MM_BOARD.assembled_offset.pos
+        assert place["support_cfg"].name == "ur5_metal_support"
+    assert PICKUP_DROP_RANGE["z"] == (0.095, 0.12)
+    assert all(PICKUP_DROP_RANGE[k] == (-math.pi, math.pi) for k in ("roll", "pitch", "yaw"))
+    for family in ("start_assembled", "start_grasped"):
+        assert all("xy_anchor_cfg" not in step.params for step in strategies[family])
+
+
+def test_reset_object_pose_uniform_draws_x_and_y_about_the_anchor_and_height_over_the_support(monkeypatch):
+    import torch
+    from types import SimpleNamespace
+
+    from uwlab_tasks.manager_based.manipulation.nist.assembly_keypoints import Offset
+    from uwlab_tasks.manager_based.manipulation.nist.mdp import events
+
+    monkeypatch.setattr(events.wp, "to_torch", lambda x: x)
+    n = 64
+    written = {}
+    yaw = torch.full((n,), torch.pi)
+    board_quat = torch.stack([torch.zeros(n), torch.zeros(n), torch.sin(yaw / 2), torch.cos(yaw / 2)], dim=1)
+    board_pos = torch.tensor([[0.4, 0.1, 0.02]]).repeat(n, 1) + torch.arange(n)[:, None] * torch.tensor([[2.0, 0, 0]])
+    scene = {
+        "rod": SimpleNamespace(
+            write_root_pose_to_sim=lambda pose, env_ids: written.update(pose=pose),
+            write_root_velocity_to_sim=lambda vel, env_ids: None,
+        ),
+        "support": SimpleNamespace(data=SimpleNamespace(root_pos_w=torch.tensor([[0.0, 0.0, -0.013]]).repeat(n, 1))),
+        "board": SimpleNamespace(data=SimpleNamespace(root_pos_w=board_pos, root_quat_w=board_quat)),
+    }
+    env = SimpleNamespace(scene=scene, num_envs=n, device="cpu")
+    events.reset_object_pose_uniform(
+        env,
+        torch.arange(n),
+        asset_cfg=SimpleNamespace(name="rod"),
+        support_cfg=SimpleNamespace(name="support"),
+        pose_range={"x": (-0.1, 0.1), "y": (-0.1, 0.1), "z": (0.2, 0.3)},
+        xy_anchor_cfg=SimpleNamespace(name="board"),
+        xy_anchor_offset=Offset(pos=(0.15, 0.155, 0.003)),
+    )
+    # Board yawed by pi: the hole is at the board centre minus the offset.
+    hole = board_pos[:, :2] - torch.tensor([[0.15, 0.155]])
+    offset = written["pose"][:, :2] - hole
+    assert offset.abs().max() <= 0.1 + 1e-5 and offset.abs().max() > 0.05
+    height = written["pose"][:, 2] + 0.013
+    assert height.min() >= 0.2 - 1e-6 and height.max() <= 0.3 + 1e-6
 
 
 def test_reset_bank_keeps_each_keypoint_at_its_quota(monkeypatch, tmp_path):
