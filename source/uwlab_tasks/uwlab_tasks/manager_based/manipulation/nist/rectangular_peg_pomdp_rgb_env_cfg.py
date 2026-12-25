@@ -35,12 +35,15 @@ ray-traced look, about 250 env steps/s on one GPU."""
 
 # Solid colours for the Warp cameras, redrawn on every reset: (dark RGB, bright RGB, tint) per surface. Brightness is
 # drawn between dark and bright and each channel then moves by up to tint. Kept narrow around the real setup: black
-# mat and curtains, a whitish acrylic board, a bare-metal peg.
+# mat and curtains, a blue board, a bare-metal peg.
 WARP_COLOR_RANGES = {
     r"Table/visuals/vention_mat": ((0.02, 0.02, 0.02), (0.12, 0.12, 0.12), 0.01),
     r"Table/visuals/vention_metal": ((0.0, 0.20, 0.25), (0.05, 0.28, 0.33), 0.02),
     r"Curtain(Left|Back|Right)/geometry": ((0.02, 0.02, 0.02), (0.10, 0.10, 0.10), 0.01),
-    r"NistBoard/visuals": ((0.82, 0.82, 0.82), (0.97, 0.97, 0.97), 0.02),
+    # The real board's top plate is taped blue; its bolts and screws are bare steel. The range is centred so the
+    # rendered board matches the real side-camera picture, sRGB (0.32, 0.63, 0.80).
+    r"NistBoard/visuals/(nist_board|backstop)$": ((0.24, 0.56, 0.76), (0.44, 0.78, 0.96), 0.05),
+    r"NistBoard/visuals/(bolt_|screw_)": ((0.82, 0.82, 0.82), (0.97, 0.97, 0.97), 0.02),
     r"RectangularPeg16MM/.*/visuals": ((0.55, 0.55, 0.57), (0.85, 0.85, 0.87), 0.02),
     r"Robot/(left|right)_inner_finger/visuals": ((0.10, 0.10, 0.10), (0.30, 0.30, 0.30), 0.02),
     r"Robot/robotiq_base_link/visuals/D415_to_Robotiq_Mount": ((0.10, 0.10, 0.10), (0.30, 0.30, 0.30), 0.02),
