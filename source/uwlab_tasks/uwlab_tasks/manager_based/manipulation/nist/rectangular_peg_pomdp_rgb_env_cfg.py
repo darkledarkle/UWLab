@@ -56,6 +56,7 @@ ACTOR_HISTORY_STEPS = 48  # 2.4 s at 20 Hz
 # Per-episode, per-camera exposure: brightness gain range and the most each colour channel moves on top of it.
 EXPOSURE = {"gain": (0.85, 1.15), "tint": 0.03}
 DINO_IMAGE_SIZE = 128  # 8 x 8 patches per camera
+SIDE_CAMERA_ZOOM = 1.25  # longer focal length at the same 128 px; on the real camera, a centred crop of 1 / 1.25
 """Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
 # Each disturbance type has three levels; medium fills the gap between easy and hard.
@@ -169,6 +170,8 @@ class NISTRectangularPeg16PomdpRGBEnvCfg(NISTRectangularPeg16PomdpEnvCfg):
         for name in ("side_camera", "wrist_camera"):
             camera = getattr(self.scene, name)
             camera.height = camera.width = DINO_IMAGE_SIZE
+            if name == "side_camera":
+                camera.spawn.focal_length *= SIDE_CAMERA_ZOOM
             if RENDERER != "newton_warp":
                 use_ovrtx(camera)
                 continue
