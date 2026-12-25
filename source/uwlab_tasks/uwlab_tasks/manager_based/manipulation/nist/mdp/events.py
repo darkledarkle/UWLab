@@ -843,6 +843,25 @@ def beta_sampling_probs(
     return torch.softmax(torch.log(w + eps) / max(1.0, temperature), dim=0)
 
 
+def gist_sampling_probs(
+    success_rates: torch.Tensor,
+    target: float = 0.66,
+    kappa: float = 5.0,
+    temperature: float = 2.0,
+    eps: float = 1e-8,
+) -> torch.Tensor:
+    """Sampling probabilities of the GIST kernel (arXiv 2612.22333, Eq. 9 and 10).
+
+    ``W = (p + eps)^(kappa q) (1 - p + eps)^(kappa (1 - q))``, ``S = (W + eps)^(1 / T)`` and ``rho = S / sum S``.
+    The exponents are those of :func:`beta_sampling_probs`; the difference is that ``W`` is not floored at ``eps``
+    before the offset, so with a small ``eps`` cells of low predicted success keep distinct weights.
+    """
+    p = success_rates.double()
+    w = (p + eps).pow(kappa * target) * (1.0 - p + eps).pow(kappa * (1.0 - target))
+    s = (w + eps).pow(1.0 / max(1.0, temperature))
+    return (s / s.sum()).to(success_rates.dtype)
+
+
 class reset_strategy_chooser(ManagerTermBase):
     """Sample one reset strategy uniformly per environment and execute its event chain."""
 
@@ -1051,8 +1070,15 @@ class reset_accumulator(ManagerTermBase):
             "num_cells": self.num_cells,
             "configs": list(self.config_names),
             "estimator": self.sgs_estimator_name,
-            "estimator_state": self.estimator.state_dict(),
+            "estimator_state": self._estimator_state(),
         }
+
+    def _estimator_state(self) -> dict:
+        """The estimator's state, after it has counted the environment steps up to now."""
+        env = getattr(self, "_env", None)
+        if env is not None and hasattr(env, "common_step_counter"):
+            self.estimator.sync(int(env.common_step_counter))
+        return self.estimator.state_dict()
 
     def load_sgs_state_dict(self, state: dict) -> str | None:
         """Restore :meth:`sgs_state_dict`. Returns what does not fit, leaving the table untouched, or None.
@@ -1119,6 +1145,8 @@ class reset_accumulator(ManagerTermBase):
         values += [self.estimator.group_rate().view(shape)[tags].flatten()]
         values += [(self.counts.visits > 0).to(probs.dtype).mean().unsqueeze(0)]
         log = dict(zip(self._log_keys, torch.cat(values).unbind(0)))
+        # Effective number of cells sampled: the exponential of the entropy of the sampling distribution.
+        log["SGS/sampling_effective_cells"] = torch.exp(-torch.xlogy(probs, probs).sum())
         return {**log, **self.score.values(), **self.estimator.log_values()}
 
     def _precollect(self, env: ManagerBasedRLEnv, reset_term: EventTermCfg) -> None:
@@ -1206,11 +1234,18 @@ class reset_accumulator(ManagerTermBase):
         sgs_prior_visits: float = 0.0,
         sgs_group_horizon: int = 1000,
         sgs_estimator: str = "table",
-        sgs_gist_buffer: int = 200_000,
-        sgs_gist_tau: float = 20.0,
-        sgs_gist_refresh_steps: int = 32,
-        sgs_gist_updates: int = 20,
-        sgs_gist_min_episodes: int = 512,
+        sgs_gist_steps_per_update: int | None = None,
+        sgs_gist_buffer: int = 1_000_000,
+        sgs_gist_tau: float = 100.0,
+        sgs_gist_refresh_updates: int = 5,
+        sgs_gist_grad_steps: int = 20,
+        sgs_gist_warmup_updates: int = 20,
+        sgs_gist_batch_size: int = 4096,
+        sgs_gist_learning_rate: float = 3e-4,
+        sgs_gist_members: int = 5,
+        sgs_gist_hidden: int = 256,
+        sgs_gist_layers: int = 3,
+        sgs_gist_eps: float = 1e-8,
         sgs_vision_term: str | None = None,
         monitor_history_len: int = 100,
         success_term: str = "success",
@@ -1255,17 +1290,22 @@ class reset_accumulator(ManagerTermBase):
         except Exception:
             succ = None
 
-        if succ is not None and valid.any():
-            self.record_outcomes(self.cell_of(prev_slots[valid], prev_configs[valid]), succ[valid])
-        # The learned estimator retrains on a schedule of environment steps, not at every reset.
+        # The learned estimator keeps a clock of environment steps and retrains on a schedule of PPO updates, before
+        # this step's outcomes are recorded. The table does nothing here.
         self._calls += 1
         if self.estimator.advance(int(getattr(env, "common_step_counter", self._calls))):
             self._estimate = None
+        if succ is not None and valid.any():
+            self.record_outcomes(self.cell_of(prev_slots[valid], prev_configs[valid]), succ[valid])
 
-        if self.sgs:
-            probs = beta_sampling_probs(self.success_rate, sgs_target, sgs_kappa, sgs_temperature, self.sgs_eps)
-        else:
+        if not self.sgs or self.estimator.uniform_sampling:
             probs = self._uniform_probs
+        elif self.estimator.kernel_eps is None:
+            probs = beta_sampling_probs(self.success_rate, sgs_target, sgs_kappa, sgs_temperature, self.sgs_eps)
+        else:  # the learned estimator samples with the GIST kernel and its own eps
+            probs = gist_sampling_probs(
+                self.success_rate, sgs_target, sgs_kappa, sgs_temperature, self.estimator.kernel_eps
+            )
         self.last_sampling_probs = probs
 
         # Log per-family, per-config and per-group aggregates.

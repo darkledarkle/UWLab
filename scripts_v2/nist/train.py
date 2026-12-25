@@ -76,7 +76,12 @@ def main(cfg):
     params["buffer_size"] = args.buffer_size
     if args.sgs_estimator:
         params["sgs_estimator"] = args.sgs_estimator
-    # Smoke tests only: JSON of ``sgs_gist_*`` sampler parameters, e.g. '{"sgs_gist_min_episodes": 64}'.
+    if params.get("sgs_estimator", "table") == "gist":
+        # The learned estimator counts time in PPO updates; one update is the agent's rollout length.
+        agent_cfg = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
+        params["sgs_gist_steps_per_update"] = agent_cfg.num_steps_per_env
+        print(f"SGS_GIST_STEPS_PER_UPDATE={agent_cfg.num_steps_per_env}", flush=True)
+    # Smoke tests only: JSON of ``sgs_gist_*`` sampler parameters, e.g. '{"sgs_gist_warmup_updates": 2}'.
     if overrides := json.loads(os.environ.get("UWLAB_SGS_GIST_OVERRIDES", "{}")):
         if unknown := [key for key in overrides if not key.startswith("sgs_gist_")]:
             raise ValueError(f"UWLAB_SGS_GIST_OVERRIDES accepts only sgs_gist_* keys, not {unknown}")
