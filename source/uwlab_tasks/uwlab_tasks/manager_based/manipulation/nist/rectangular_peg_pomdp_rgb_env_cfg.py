@@ -59,8 +59,7 @@ DINO_IMAGE_SIZE = 128  # 8 x 8 patches per camera
 """Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
 # Each disturbance type has three levels; medium fills the gap between easy and hard.
-# Blur + noise levels (blur width [px] at 224 px, noise std on a 0-1 image scale). Each camera draws its own blur
-# width and noise std uniformly inside the level's range once per episode, so the two views differ within a level.
+# Blur + noise levels (blur width [px] at 224 px, noise std on a 0-1 image scale), drawn uniformly per episode.
 BLUR_NOISE_LEVELS = {
     "easy": {"sigma_px": (3.0, 5.0), "noise_std": (0.10, 0.20)},
     "medium": {"sigma_px": (6.0, 9.0), "noise_std": (0.20, 0.25)},

@@ -50,25 +50,22 @@ def test_equal_weights_draw_every_config_about_equally_often():
 
 
 @pytest.mark.parametrize("level", LEVELS)
-def test_each_camera_draws_its_own_blur_and_noise_inside_the_level(level):
+def test_blur_and_noise_are_drawn_inside_the_level_and_shared_by_the_cameras(level):
     degradation = _degradation(4000)
-    assert degradation.sigma_px.shape == degradation.noise_std.shape == (4000, 2)
+    assert degradation.sigma_px.shape == degradation.noise_std.shape == (4000,)
     rows = _runs(degradation, f"blur_noise_{level}")
     assert rows.any()
     for name, drawn in (("sigma_px", degradation.sigma_px), ("noise_std", degradation.noise_std)):
         low, high = rgb_cfg.BLUR_NOISE_LEVELS[level][name]
         assert (drawn[rows] >= low).all() and (drawn[rows] <= high).all()
-        # Independent draws: the two cameras rarely land close together, and each spans most of the range.
-        apart = (drawn[rows, 0] - drawn[rows, 1]).abs() > 0.05 * (high - low)
-        assert apart.float().mean() > 0.8
-        assert (drawn[rows].amax(0) - drawn[rows].amin(0) > 0.8 * (high - low)).all()
+        assert drawn[rows].max() - drawn[rows].min() > 0.8 * (high - low)
     other = ~(degradation.config.unsqueeze(1) == torch.tensor([CONFIGS.index(f"blur_noise_{x}") for x in LEVELS])).any(
         1
     )
     assert (degradation.sigma_px[other] == 0).all() and (degradation.noise_std[other] == 0).all()
 
 
-def test_blur_and_noise_are_redrawn_per_camera_on_reset():
+def test_blur_and_noise_are_redrawn_on_reset():
     degradation = _degradation(512, only=("blur_noise_medium",))
     before = degradation.sigma_px.clone()
     ids = torch.arange(0, 512, 2)
@@ -123,27 +120,25 @@ def _detail(image: torch.Tensor) -> torch.Tensor:
     return (image[..., 1:] - image[..., :-1]).square().mean(dim=(1, 2, 3))
 
 
-def test_degrade_blurs_each_camera_with_its_own_width():
+def test_degrade_blurs_both_cameras_with_the_episode_width():
     degradation = _degradation(32, only=("blur_noise_medium",))
-    degradation.noise_std.zero_()  # blur only, so detail left depends on the blur width alone
+    degradation.noise_std.zero_()  # blur only, so the result depends on the blur width alone
     image = torch.rand(32, 3, 64, 64)
     side, wrist = degradation.degrade(0, image), degradation.degrade(1, image)
-    assert not torch.allclose(side, wrist)
-    assert (_detail(side) < _detail(image)).all() and (_detail(wrist) < _detail(image)).all()
-    # The camera with the wider blur keeps less detail.
-    wider_wrist = degradation.sigma_px[:, 1] > degradation.sigma_px[:, 0]
-    assert wider_wrist.any() and (~wider_wrist).any()
-    assert torch.equal(_detail(wrist) < _detail(side), wider_wrist)
+    assert torch.allclose(side, wrist)
+    assert (_detail(side) < _detail(image)).all()
+    # A wider blur keeps less detail.
+    order = degradation.sigma_px.argsort()
+    assert _detail(side)[order[-1]] < _detail(side)[order[0]]
 
 
-def test_degrade_uses_the_noise_level_of_the_camera():
+def test_degrade_adds_noise_at_the_episode_level():
     degradation = _degradation(32, only=("blur_noise_hard",))
     degradation.sigma_px.fill_(1e-3)  # a one-tap kernel, so only the noise differs
-    degradation.noise_std[:, 0], degradation.noise_std[:, 1] = 0.05, 0.30
+    degradation.noise_std[:16], degradation.noise_std[16:] = 0.05, 0.30
     image = torch.full((32, 3, 64, 64), 0.5)
-    assert (
-        degradation.degrade(1, image).std(dim=(1, 2, 3)) > 3 * degradation.degrade(0, image).std(dim=(1, 2, 3))
-    ).all()
+    spread = degradation.degrade(0, image).std(dim=(1, 2, 3))
+    assert (spread[16:] > 3 * spread[:16].max()).all()
 
 
 def test_degrade_leaves_clean_envs_untouched():
