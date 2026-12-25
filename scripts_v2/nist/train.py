@@ -30,6 +30,9 @@ parser.add_argument(
     "--vision_configs", help="Comma-separated vision degradation configs to sample with equal weight (default: all)"
 )
 parser.add_argument("--buffer_size", type=int, default=32768)
+parser.add_argument(
+    "--sgs_estimator", choices=("table", "gist"), help="Reset sampler's success estimator (default: the task's)"
+)
 parser.add_argument("--reset_bank", type=Path)
 parser.add_argument("--collect_only", action="store_true")
 parser.add_argument("--resume", type=Path, help="Checkpoint with actor, critic, optimizer and iteration")
@@ -71,6 +74,15 @@ def main(cfg):
     )
     params = cfg.events.reset_positioning.params
     params["buffer_size"] = args.buffer_size
+    if args.sgs_estimator:
+        params["sgs_estimator"] = args.sgs_estimator
+    # Smoke tests only: JSON of ``sgs_gist_*`` sampler parameters, e.g. '{"sgs_gist_min_episodes": 64}'.
+    if overrides := json.loads(os.environ.get("UWLAB_SGS_GIST_OVERRIDES", "{}")):
+        if unknown := [key for key in overrides if not key.startswith("sgs_gist_")]:
+            raise ValueError(f"UWLAB_SGS_GIST_OVERRIDES accepts only sgs_gist_* keys, not {unknown}")
+        params.update(overrides)
+        print(f"SGS_GIST_OVERRIDES {json.dumps(overrides)}", flush=True)
+    print(f"SGS_ESTIMATOR={params.get('sgs_estimator', 'table')}", flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     if not args.collect_only and not args.resume and any(args.output.glob("model_*.pt")):
         raise FileExistsError(f"Training output already contains checkpoints: {args.output}")

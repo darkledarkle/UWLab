@@ -26,7 +26,7 @@ from isaaclab.managers import ManagerTermBase
 from isaaclab.utils.assets import retrieve_file_path
 
 from ...assembly_symmetry import apply, sample_pose
-from ..utils.cell_success import SGS_ESTIMATORS, CellSuccessCounts
+from ..utils.cell_success import SGS_ESTIMATORS, CellSuccessCounts, PrequentialScore
 from ..utils.state_buffer import StateBuffer
 from ..utils.state_ops import get_reset_state, reset_state_dim, set_reset_state
 from .vision_degradation import CONFIGS
@@ -946,6 +946,10 @@ class reset_accumulator(ManagerTermBase):
             prior_visits=float(cfg.params.get("sgs_prior_visits", 0.0)),
             group_horizon=int(cfg.params.get("sgs_group_horizon", 1000)),
             estimator=cfg.params.get("sgs_estimator", "table"),
+            estimator_options={
+                "seed": int(getattr(env.cfg, "seed", None) or 0),
+                **{k[len("sgs_gist_") :]: v for k, v in cfg.params.items() if k.startswith("sgs_gist_")},
+            },
         )
 
         # Per-tag quotas for balanced precollection (even split, remainder to first tags).
@@ -977,6 +981,7 @@ class reset_accumulator(ManagerTermBase):
         prior_visits: float = 4.0,
         group_horizon: int = 1000,
         estimator: str = "table",
+        estimator_options: dict | None = None,
     ) -> None:
         """Build the cell table: ``buffer_size`` bank states times the enabled vision configs ``config_ids``."""
         if config_ids is not None and not config_ids:
@@ -990,7 +995,17 @@ class reset_accumulator(ManagerTermBase):
         self.counts = CellSuccessCounts(
             self.num_cells, len(self.names) * self.num_configs, self.monitor_history_len, group_horizon, device
         )
-        self.estimator = SGS_ESTIMATORS[estimator](self.counts, self.sgs_target, prior_visits)
+        self.estimator = SGS_ESTIMATORS[estimator](
+            self.counts,
+            self.sgs_target,
+            prior_visits,
+            num_families=len(self.names),
+            config_width=len(CONFIGS),
+            **(estimator_options or {}),
+        )
+        # Scores whichever estimator runs on the last ~2000 episodes, each before the estimator learns from it.
+        self.score = PrequentialScore(2000, device)
+        self._calls = 0
         self._estimate: torch.Tensor | None = None
         self.sampled_slots = torch.full((num_envs,), -1, dtype=torch.long, device=device)
         # Which of the sampler's configs each environment's current episode runs (an index into ``config_ids``).
@@ -1024,6 +1039,7 @@ class reset_accumulator(ManagerTermBase):
 
     def record_outcomes(self, cells: torch.Tensor, outcomes: torch.Tensor) -> None:
         """Count finished episodes that ran ``cells`` with success ``outcomes`` (0 or 1)."""
+        self.score.add(self.success_rate[cells], outcomes)
         self.counts.update(cells, outcomes)
         self.estimator.update(cells, outcomes)
         self._estimate = None
@@ -1035,16 +1051,28 @@ class reset_accumulator(ManagerTermBase):
             "num_cells": self.num_cells,
             "configs": list(self.config_names),
             "estimator": self.sgs_estimator_name,
+            "estimator_state": self.estimator.state_dict(),
         }
 
     def load_sgs_state_dict(self, state: dict) -> str | None:
-        """Restore :meth:`sgs_state_dict`. Returns what does not fit, leaving the table untouched, or None."""
+        """Restore :meth:`sgs_state_dict`. Returns what does not fit, leaving the table untouched, or None.
+
+        Raises when the checkpoint was written with another estimator or its estimator state does not fit: a run
+        must not continue with an estimator that silently starts empty.
+        """
         if not isinstance(state, dict) or "counts" not in state:
             return "not a cell table"
+        saved = state.get("estimator", "table")
+        if saved != self.sgs_estimator_name:
+            raise RuntimeError(
+                f"The checkpoint's reset sampler used sgs_estimator={saved!r}; this run uses"
+                f" {self.sgs_estimator_name!r}. Resume with the same estimator."
+            )
         if state.get("configs") != list(self.config_names):
             return f"saved vision configs {state.get('configs')} differ from {list(self.config_names)}"
         problem = self.counts.load_state_dict(state["counts"])
         if problem is None:
+            self.estimator.load_state_dict(state.get("estimator_state", {}))
             self._estimate = None
         return problem
 
@@ -1065,6 +1093,7 @@ class reset_accumulator(ManagerTermBase):
         suffixes = [f"/{name}" for name in self.config_names] or [""]
         keys += [f"SGS/group_success/{self.names[i]}{suffix}" for i in self._logged_tags for suffix in suffixes]
         self._log_keys = keys + ["SGS/cells_visited_frac"]
+        self.estimator.bind(self.buffer, self.buffer_size, self.config_ids)
         self._estimate = None
         if self.vision_term:
             degradation = getattr(env, "_vision_degradation", None)
@@ -1089,7 +1118,8 @@ class reset_accumulator(ManagerTermBase):
             values += [estimate.sum(0) / self._group_cells.sum(0).clamp_min(1.0), prob.sum(0)]
         values += [self.estimator.group_rate().view(shape)[tags].flatten()]
         values += [(self.counts.visits > 0).to(probs.dtype).mean().unsqueeze(0)]
-        return dict(zip(self._log_keys, torch.cat(values).unbind(0)))
+        log = dict(zip(self._log_keys, torch.cat(values).unbind(0)))
+        return {**log, **self.score.values(), **self.estimator.log_values()}
 
     def _precollect(self, env: ManagerBasedRLEnv, reset_term: EventTermCfg) -> None:
         """Fill the buffer with validated, tagged candidate states over all envs."""
@@ -1176,6 +1206,11 @@ class reset_accumulator(ManagerTermBase):
         sgs_prior_visits: float = 0.0,
         sgs_group_horizon: int = 1000,
         sgs_estimator: str = "table",
+        sgs_gist_buffer: int = 200_000,
+        sgs_gist_tau: float = 20.0,
+        sgs_gist_refresh_steps: int = 32,
+        sgs_gist_updates: int = 20,
+        sgs_gist_min_episodes: int = 512,
         sgs_vision_term: str | None = None,
         monitor_history_len: int = 100,
         success_term: str = "success",
@@ -1222,6 +1257,10 @@ class reset_accumulator(ManagerTermBase):
 
         if succ is not None and valid.any():
             self.record_outcomes(self.cell_of(prev_slots[valid], prev_configs[valid]), succ[valid])
+        # The learned estimator retrains on a schedule of environment steps, not at every reset.
+        self._calls += 1
+        if self.estimator.advance(int(getattr(env, "common_step_counter", self._calls))):
+            self._estimate = None
 
         if self.sgs:
             probs = beta_sampling_probs(self.success_rate, sgs_target, sgs_kappa, sgs_temperature, self.sgs_eps)
