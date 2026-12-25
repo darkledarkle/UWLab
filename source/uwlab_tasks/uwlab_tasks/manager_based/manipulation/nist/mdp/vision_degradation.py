@@ -132,12 +132,15 @@ class VisionDegradation:
         # The first frame is live; from the second step on the schedule runs, starting in a random phase.
         start = (self.step == 1)[:, None] & intermittent[:, None]
         frozen_mean, live_mean = self.frozen_range.mean(1), self.live_range.mean(1)
-        start_frozen = torch.rand(self.n, self.cameras, device=self.device) < (
-            frozen_mean / (frozen_mean + live_mean).clamp_min(1e-6)
-        )[:, None]
+        start_frozen = (
+            torch.rand(self.n, self.cameras, device=self.device)
+            < (frozen_mean / (frozen_mean + live_mean).clamp_min(1e-6))[:, None]
+        )
         self.frozen = torch.where(start, start_frozen, torch.where(due & ~start, ~self.frozen, self.frozen))
         bounds = torch.where(self.frozen[..., None], self.frozen_range[:, None], self.live_range[:, None])
-        stretch = bounds[..., 0] + (bounds[..., 1] - bounds[..., 0]) * torch.rand(self.n, self.cameras, device=self.device)
+        stretch = bounds[..., 0] + (bounds[..., 1] - bounds[..., 0]) * torch.rand(
+            self.n, self.cameras, device=self.device
+        )
         self.timer = torch.where(due | start, stretch.round().long().clamp_min(1), self.timer)
         self.frozen |= self.step[:, None] >= self.never_step
         self.frozen &= ~first[:, None]

@@ -16,9 +16,8 @@ from isaaclab.managers import SceneEntityCfg
 from isaaclab.utils import configclass
 from isaaclab_newton.renderers import NewtonWarpRendererCfg
 
-from uwlab_tasks.manager_based.manipulation.rgb_dagger_env_cfg import use_ovrtx
-
 from uwlab_tasks.manager_based.manipulation.omnireset import mdp as omnireset_mdp
+from uwlab_tasks.manager_based.manipulation.rgb_dagger_env_cfg import use_ovrtx
 
 from . import mdp as v2_mdp
 from .rectangular_peg_env_cfg import NISTRectangularPeg16SceneCfg
