@@ -97,6 +97,20 @@ class RslRlMAPModelCfg(RslRlMLPModelCfg):
     ff_dim: int = 256
     conv_layers: list | None = None
     tcn_width: int = 32
+    latent_dim: int | None = None
+    """Width of the latent ``z`` the trunk ends in; the action head and a return head read only ``z``. ``None``
+    builds neither: the action head reads the transformer readout."""
+    return_head_hidden_dims: list[int] | None = None
+    """Hidden layers of the return head; ``None`` is one layer of ``latent_dim``."""
+
+
+@configclass
+class RslRlReturnHeadPpoAlgorithmCfg(RslRlPpoAlgorithmCfg):
+    """PPO plus a return-prediction loss on the actor's latent; see :class:`uwlab_rl.rsl_rl.return_head_ppo.ReturnHeadPPO`."""
+
+    class_name: str = "uwlab_rl.rsl_rl.return_head_ppo:ReturnHeadPPO"
+    return_head_coef: float | None = None
+    """Weight of ``MSE(return head, returns)``; ``None`` takes ``value_loss_coef``."""
 
 
 @configclass
@@ -113,4 +127,9 @@ class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
         obs_normalization=True,
         hidden_dims=[64],
         activation="elu",
+        latent_dim=64,  # z is the 64-wide transformer readout, which also has to predict the return
+    )
+    algorithm = RslRlReturnHeadPpoAlgorithmCfg(
+        **{k: v for k, v in NISTPomdpPPORunnerCfg().algorithm.to_dict().items() if k != "class_name"},
+        return_head_coef=NISTPomdpPPORunnerCfg().algorithm.value_loss_coef,
     )

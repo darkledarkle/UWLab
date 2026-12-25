@@ -12,7 +12,8 @@ import torch.nn as nn
 from tensordict import TensorDict
 
 from rsl_rl.models.mlp_model import MLPModel
-from rsl_rl.modules import EmpiricalNormalization, HiddenState
+from rsl_rl.modules import MLP, EmpiricalNormalization, HiddenState
+from rsl_rl.utils import resolve_nn_activation
 
 
 class AttentionPool(nn.Module):
@@ -74,6 +75,12 @@ class MAPModel(MLPModel):
     any group that carries a history ``(batch, steps, channels)``, oldest first. The history groups also feed a
     temporal convolution that gives a second token; groups without a history stay out of that memory. A transformer
     mixes the tokens and the readout token feeds the MLP head.
+
+    With ``latent_dim`` the readout first passes through one more layer to a latent ``z`` of that width, the last
+    layer of the trunk; when ``latent_dim`` equals the readout's width, ``z`` is the readout itself. The MLP head (the action head) then reads only ``z``, and so does a second small MLP, the
+    return head, which :meth:`predict_return` evaluates for an auxiliary loss (see
+    :class:`uwlab_rl.rsl_rl.return_head_ppo.ReturnHeadPPO`). The return head plays no part in the actions and is
+    left out of the exported policy. ``latent_dim=None`` builds the model without ``z`` and without the head.
     """
 
     def __init__(
@@ -94,6 +101,8 @@ class MAPModel(MLPModel):
         ff_dim: int = 256,
         conv_layers: tuple[tuple[int, int], ...] | list | None = None,
         tcn_width: int = 32,
+        latent_dim: int | None = None,
+        return_head_hidden_dims: tuple[int, ...] | list[int] | None = None,
     ) -> None:
         self.visual_groups = [g for g in obs_groups[obs_set] if g in visual_groups]
         if not self.visual_groups:
@@ -102,6 +111,7 @@ class MAPModel(MLPModel):
         if any(len(s) != 3 for s in shapes) or len({s[-1] for s in shapes}) != 1:
             raise ValueError(f"Visual groups must be (batch, cameras, patches, features) of one width: {shapes}")
         self.d_model = d_model
+        self.latent_dim = latent_dim
         super().__init__(
             obs,
             obs_groups,
@@ -131,6 +141,20 @@ class MAPModel(MLPModel):
         )
         self.transformer = nn.TransformerEncoder(layer, num_layers, enable_nested_tensor=False)
         self.norm = nn.LayerNorm(d_model)
+        # Optional latent z between the trunk and the heads; the modules are added last and only when asked for,
+        # so a model without them keeps its parameter names.
+        self.latent: nn.Module | None = None
+        self.return_head: nn.Module | None = None
+        self.latent_z: torch.Tensor | None = None  # z of the latest forward pass
+        if latent_dim is not None:
+            # The readout is already d_model wide: at that width z is the readout itself, with no extra layer.
+            self.latent = (
+                nn.Identity()
+                if latent_dim == d_model
+                else nn.Sequential(nn.Linear(d_model, latent_dim), resolve_nn_activation(activation))
+            )
+            hidden = list(return_head_hidden_dims) if return_head_hidden_dims is not None else [latent_dim]
+            self.return_head = MLP(latent_dim, 1, hidden, activation)
 
     def _get_obs_dim(self, obs: TensorDict, obs_groups: dict[str, list[str]], obs_set: str) -> tuple[list[str], int]:
         """Non-visual groups: all of them feed the state token, those with a history also feed the memory."""
@@ -144,7 +168,13 @@ class MAPModel(MLPModel):
         return flat, sum(int(obs[g].shape[-1]) for g in flat)
 
     def _get_latent_dim(self) -> int:
-        return self.d_model
+        return self.d_model if self.latent_dim is None else self.latent_dim
+
+    def predict_return(self) -> torch.Tensor:
+        """The return head's prediction ``(batch, 1)`` from the ``z`` of the latest forward pass, with gradient."""
+        if self.return_head is None or self.latent_z is None:
+            raise RuntimeError("predict_return needs latent_dim and a forward pass before it.")
+        return self.return_head(self.latent_z)
 
     def _state(self, obs: TensorDict) -> torch.Tensor:
         return torch.cat([obs[g][:, -1] if obs[g].dim() == 3 else obs[g] for g in self.obs_groups], dim=-1)
@@ -171,4 +201,8 @@ class MAPModel(MLPModel):
         batch, cameras = patches.shape[:2]
         pooled = self.pool(patches.flatten(0, 1)).unflatten(0, (batch, cameras)) + self.camera_embedding
         tokens = torch.cat([self.readout_token.expand(batch, -1, -1), *tokens, pooled.flatten(1, 2)], dim=1)
-        return self.norm(self.transformer(tokens))[:, 0]
+        readout = self.norm(self.transformer(tokens))[:, 0]
+        if self.latent is None:
+            return readout
+        self.latent_z = self.latent(readout)
+        return self.latent_z
