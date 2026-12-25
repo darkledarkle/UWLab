@@ -59,11 +59,12 @@ DINO_IMAGE_SIZE = 128  # 8 x 8 patches per camera
 """Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
 # Each disturbance type has three levels; medium fills the gap between easy and hard.
-# Blur + noise levels (blur width [px] at 224 px, noise std on a 0-1 image scale), drawn uniformly per episode.
+# Blur + noise levels (blur width [px] of the 128 px image, noise std on a 0-1 image scale), drawn uniformly per
+# episode. The widths are 3-5, 6-9 and 10-14 px of a 224 px image scaled to 128 px.
 BLUR_NOISE_LEVELS = {
-    "easy": {"sigma_px": (3.0, 5.0), "noise_std": (0.10, 0.20)},
-    "medium": {"sigma_px": (6.0, 9.0), "noise_std": (0.20, 0.25)},
-    "hard": {"sigma_px": (10.0, 14.0), "noise_std": (0.25, 0.35)},
+    "easy": {"sigma_px": (1.7, 2.9), "noise_std": (0.10, 0.20)},
+    "medium": {"sigma_px": (3.4, 5.1), "noise_std": (0.20, 0.25)},
+    "hard": {"sigma_px": (5.7, 8.0), "noise_std": (0.25, 0.35)},
 }
 # Occlusion levels: share of the image covered, summed over the side and wrist cameras and split at random per
 # episode, so one view is usually much clearer than the other.
