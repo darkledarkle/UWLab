@@ -102,11 +102,11 @@ class RslRlMAPModelCfg(RslRlMLPModelCfg):
 @configclass
 class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
     """The actor sees DINO patch features and a history of everything else it may know; the critic keeps the
-    privileged point cloud."""
+    privileged point cloud and is told which vision config the episode runs."""
 
     obs_groups = {
         "actor": ["actor_history", "frame_pose", "dino"],
-        "critic": ["proprio", "pointcloud"],
+        "critic": ["proprio", "pointcloud", "vision_config"],
     }
     actor = RslRlMAPModelCfg(
         distribution_cfg=NISTSim2RealPPORunnerCfg().actor.distribution_cfg,
@@ -114,4 +114,3 @@ class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
         hidden_dims=[64],
         activation="elu",
     )
-

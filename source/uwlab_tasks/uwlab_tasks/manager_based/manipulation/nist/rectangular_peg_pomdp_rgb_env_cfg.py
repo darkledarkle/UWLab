@@ -147,9 +147,23 @@ class PomdpRGBObservationsCfg(PomdpObservationsCfg):
             self.enable_corruption = False
             self.concatenate_terms = True
 
+    @configclass
+    class VisionConfigCfg(ObsGroup):
+        """Which vision config the episode runs, one-hot. Privileged: read by the critic, never by the actor.
+
+        Defined after ``dino``, whose term creates the degradation state this reads.
+        """
+
+        config = ObsTerm(func=v2_mdp.vision_config_one_hot)
+
+        def __post_init__(self) -> None:
+            self.enable_corruption = False
+            self.concatenate_terms = True
+
     dino: DinoCfg = DinoCfg()
     actor_history: ActorHistoryCfg = ActorHistoryCfg()
     frame_pose: FramePoseCfg = FramePoseCfg()
+    vision_config: VisionConfigCfg = VisionConfigCfg()
 
 
 @configclass

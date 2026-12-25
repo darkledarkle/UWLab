@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING
 
 from isaaclab.managers import ManagerTermBase, ObservationTermCfg, SceneEntityCfg
 
-from .vision_degradation import VisionDegradation
+from .vision_degradation import CONFIGS, VisionDegradation
 
 if TYPE_CHECKING:
     from isaaclab.envs import ManagerBasedEnv
@@ -146,3 +146,14 @@ def camera_snapshot_pose(env: ManagerBasedEnv) -> torch.Tensor:
     same step, so place its observation group after the feature group.
     """
     return env.__dict__["_vision_degradation"].snapshot.flatten(1)
+
+
+def vision_config_one_hot(env: ManagerBasedEnv) -> torch.Tensor:
+    """The vision config each environment runs this episode, one-hot over ``CONFIGS``: ``(num_envs, 10)`` float.
+
+    Privileged: for the critic only. The config is drawn when :class:`dino_patch_features` resets, which the
+    observation manager does before it computes the first observation of an episode, so the value is already that
+    of the new episode on its first step. Configs left out of the weights keep their (always zero) column.
+    """
+    config = env.__dict__["_vision_degradation"].config
+    return torch.nn.functional.one_hot(config, len(CONFIGS)).float()

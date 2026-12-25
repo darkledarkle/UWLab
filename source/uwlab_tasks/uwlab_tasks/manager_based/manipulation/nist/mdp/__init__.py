@@ -6,7 +6,9 @@
 
 """MDP terms for nist."""
 
+from . import vision_degradation  # noqa: F401
 from .curriculum import GravityCurriculum  # noqa: F401
+from .dino import camera_snapshot_pose, dino_patch_features, vision_config_one_hot  # noqa: F401
 from .events import (  # noqa: F401
     grasp_held_asset,
     held_object_in_workspace,
@@ -33,8 +35,6 @@ from .rewards import (  # noqa: F401
     joint_vel_l2_clamped,
     success_reward,
 )
-from .dino import camera_snapshot_pose, dino_patch_features  # noqa: F401
+from .terminations import abnormal_robot, assembled_success, progress_context, rod_out_of_bound  # noqa: F401
 from .warp_colors import randomize_newton_shape_colors  # noqa: F401
 from .wrist_ft import wrist_ft_model  # noqa: F401
-from .terminations import abnormal_robot, assembled_success, progress_context, rod_out_of_bound  # noqa: F401
-from . import vision_degradation  # noqa: F401
