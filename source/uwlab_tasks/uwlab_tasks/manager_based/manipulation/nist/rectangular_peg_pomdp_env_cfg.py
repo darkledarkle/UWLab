@@ -13,6 +13,7 @@ from isaaclab.managers import SceneEntityCfg
 from isaaclab.sensors import JointWrenchSensorCfg
 from isaaclab.utils import configclass
 from isaaclab_newton.sim.schemas import MujocoCollisionCfg
+
 from uwlab_assets.robots.ur7e_robotiq_gripper import RateLimitedBinaryJointPositionActionCfg
 
 from . import mdp as v2_mdp
@@ -22,13 +23,7 @@ from .assembly_keypoints import (
     RECTANGULAR_PEG_16MM_NARROW_FACE_GRASP,
     RECTANGULAR_PEG_16MM_NARROW_FACE_TOUCH_THETA,
 )
-from .env_cfg import (
-    _UR7E_ARM_JOINTS,
-    _UR7E_EE_BODY,
-    GRIPPER_GRASP_OFFSET,
-    ROD_AIR_RANGE,
-    UR7E_GRIPPER_COUPLING,
-)
+from .env_cfg import _UR7E_ARM_JOINTS, _UR7E_EE_BODY, GRIPPER_GRASP_OFFSET, ROD_AIR_RANGE, UR7E_GRIPPER_COUPLING
 from .factory_profiles import RECTANGULAR_PEG_16MM_PROFILE
 from .rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg, RectangularPeg16EventsCfg
 from .rel_osc_env_cfg import Sim2RealObservationsCfg

@@ -668,7 +668,12 @@ class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
             self.last[key][env_ids] = value
 
     def _hold(
-        self, env: ManagerBasedEnv, env_ids: torch.Tensor, run: torch.Tensor, reset_assets: tuple[str, ...], seconds: float
+        self,
+        env: ManagerBasedEnv,
+        env_ids: torch.Tensor,
+        run: torch.Tensor,
+        reset_assets: tuple[str, ...],
+        seconds: float,
     ) -> tuple[torch.Tensor, torch.Tensor]:
         """Step physics with the arm and fingers pinned; return how far the peg moved [m] and turned [rad].
 
@@ -682,7 +687,7 @@ class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
         all_ids = torch.arange(env.num_envs, device=env.device)
         keys = list(reset_assets)
         snapshot = get_reset_state(env, all_ids, keys, is_relative=True)
-        run_ids = (run.nonzero(as_tuple=True)[0])  # candidates whose hand was placed
+        run_ids = run.nonzero(as_tuple=True)[0]  # candidates whose hand was placed
         shift, turn = torch.zeros(n, device=env.device), torch.zeros(n, device=env.device)
         shift[~run], turn[~run] = float("inf"), float("inf")
         if run_ids.numel() == 0:
@@ -700,13 +705,17 @@ class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
             env.sim.step(render=False)
         env.scene.update(dt=env.step_dt)
         end = wp.to_torch(self.held.data.root_state_w)[env_ids, :7].clone()
-        finite = torch.isfinite(end).all(dim=1) & torch.isfinite(wp.to_torch(self.robot.data.joint_pos)[env_ids]).all(dim=1)
+        finite = torch.isfinite(end).all(dim=1) & torch.isfinite(wp.to_torch(self.robot.data.joint_pos)[env_ids]).all(
+            dim=1
+        )
         bad = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
         bad[env_ids] = ~finite
         if bad.any():
             clear_solver(env, bad)
         shift = torch.where(finite, (end[:, :3] - start[:, :3]).norm(dim=1), torch.full_like(shift, float("inf")))
-        turn = torch.where(finite, math_utils.quat_error_magnitude(end[:, 3:7], start[:, 3:7]), torch.full_like(turn, float("inf")))
+        turn = torch.where(
+            finite, math_utils.quat_error_magnitude(end[:, 3:7], start[:, 3:7]), torch.full_like(turn, float("inf"))
+        )
         set_reset_state(env, snapshot, all_ids, keys, is_relative=True)
         shift[~run], turn[~run] = float("inf"), float("inf")
         return shift, turn

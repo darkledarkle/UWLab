@@ -8,9 +8,7 @@
 import gymnasium as gym
 
 from uwlab_tasks.manager_based.manipulation.nist import TASK_CONFIGS
-from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_env_cfg import (
-    NISTRectangularPeg16RelOSCSim2RealEnvCfg,
-)
+from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_env_cfg import NISTRectangularPeg16RelOSCSim2RealEnvCfg
 from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import NISTRectangularPeg16PomdpEnvCfg
 
 TASK_ID = "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-v0"
@@ -104,7 +102,11 @@ def test_pomdp_task_has_one_grasp_keypoint_per_pair_of_faces():
     assert axis("narrow_faces", (0.0, 0.0, 1.0)) == [0, 0, 1]  # the same hand direction
     assert axis("narrow_faces", (0.0, 1.0, 0.0)) == [-1, 0, 0]  # closing across the width: pads on the narrow faces
     # Both hold the peg at the end grasp's point, only turned 90 degrees about the peg's long axis.
-    assert GRASP_KEYPOINTS["wide_faces"][0].pos == GRASP_KEYPOINTS["narrow_faces"][0].pos == RECTANGULAR_PEG_16MM.grasp_offset.pos
+    assert (
+        GRASP_KEYPOINTS["wide_faces"][0].pos
+        == GRASP_KEYPOINTS["narrow_faces"][0].pos
+        == RECTANGULAR_PEG_16MM.grasp_offset.pos
+    )
 
 
 def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
@@ -218,8 +220,8 @@ def test_pickup_family_pinches_a_lying_peg_from_the_top_on_the_keypoint_for_its_
         PICKUP_FINGERTIP_MARGIN,
         PICKUP_GRASP_FRACTION,
         PICKUP_KEYPOINT_FOR_DOWN_AXIS,
-        PICKUP_PEG_HALF_SIZE,
         PICKUP_MAX_HEIGHT,
+        PICKUP_PEG_HALF_SIZE,
     )
 
     cfg = NISTRectangularPeg16PomdpEnvCfg()
@@ -292,7 +294,9 @@ def test_grasp_held_asset_takes_one_angle_per_environment(monkeypatch):
     env = SimpleNamespace(device="cpu", scene={"robot": robot})
     monkeypatch.setattr(events.wp, "to_torch", lambda x: x)
     coupling = {"finger_joint": 1.0, "other": -1.0}
-    events.grasp_held_asset(env, torch.arange(3), SimpleNamespace(name="robot"), coupling, theta=torch.tensor([0.1, 0.5, 0.9]))
+    events.grasp_held_asset(
+        env, torch.arange(3), SimpleNamespace(name="robot"), coupling, theta=torch.tensor([0.1, 0.5, 0.9])
+    )
     # The driver angle is kept inside the joint limits and the coupled joint follows with its own sign.
     assert torch.allclose(written["position"], torch.tensor([[0.1, -0.1], [0.5, -0.5], [0.8, -0.8]]))
 
@@ -321,6 +325,7 @@ def test_pomdp_task_adds_torsional_friction_to_the_robot_contacts_only_in_this_t
 
 def test_pomdp_task_limits_the_finger_speed_without_changing_the_base_task():
     from isaaclab.envs.mdp.actions import BinaryJointPositionActionCfg
+
     from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_rgb_env_cfg import (
         NISTRectangularPeg16PomdpRGBEnvCfg,
     )
