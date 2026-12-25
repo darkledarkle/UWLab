@@ -177,6 +177,10 @@ class NISTRectangularPeg16PomdpRGBEnvCfg(NISTRectangularPeg16PomdpEnvCfg):
             focal = float(camera.spawn.focal_length)
             getattr(self.events, f"randomize_{name}_mount").params["focal_length_range"] = (focal, focal)
         if RENDERER == "newton_warp":
+            # Light the Warp cameras with the renderer's own light: the scene's dome and sun lights wash the shadows
+            # off the board.
+            self.scene.dome_light = self.scene.sun_light = None
+            self.events.randomize_dome_light = self.events.resample_dome_light = None
             self.events.randomize_warp_colors = EventTerm(
                 func=v2_mdp.randomize_newton_shape_colors, mode="reset", params={"surfaces": WARP_COLOR_RANGES}
             )
