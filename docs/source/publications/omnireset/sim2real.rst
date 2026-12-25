@@ -30,12 +30,13 @@ Robot Setup
 Installing Diffusion Policy
 ----------------------------
 
-The real UR7e is controlled from the `diffusion_policy <https://github.com/WEIRDLabUW/diffusion_policy/tree/omnireset>`_ repo (``omnireset`` branch), which has its own conda environment (``robodiff_real``). It is independent of UWLab, so clone it anywhere on the robot machine. On Ubuntu, install the RealSense SDK dependencies first if you will use cameras; see the `Diffusion Policy README <https://github.com/WEIRDLabUW/diffusion_policy/tree/omnireset>`_.
+The real UR7e is controlled from the `diffusion_policy <https://github.com/UW-Lab/diffusion_policy/tree/2f0bea3fb40bb9b60b38a3193be75835de3868b3>`_ repo (commit ``2f0bea3``), which has its own conda environment (``robodiff_real``). It is independent of UWLab, so clone it anywhere on the robot machine. On Ubuntu, install the RealSense SDK dependencies first if you will use cameras; see the `Diffusion Policy README <https://github.com/UW-Lab/diffusion_policy/tree/2f0bea3fb40bb9b60b38a3193be75835de3868b3>`_.
 
 .. code:: bash
 
-   git clone -b omnireset https://github.com/WEIRDLabUW/diffusion_policy.git
+   git clone https://github.com/UW-Lab/diffusion_policy.git
    cd diffusion_policy
+   git checkout 2f0bea3fb40bb9b60b38a3193be75835de3868b3
    mamba env create -f conda_environment_real.yaml   # or: conda env create -f conda_environment_real.yaml
    conda activate robodiff_real
    python -m pip install -e .
@@ -72,7 +73,7 @@ Install ROS 2 and set up the UR robot driver following the `NVIDIA Isaac ROS Uni
 **2. Update the robot USD**
 
 Download the existing calibrated robot USD from
-`here <https://huggingface.co/datasets/UW-Lab/uwlab-assets/resolve/83860532010b2737aa80d6e8621235ee554186f0/Robots/UniversalRobots/Ur5e2f85RobotiqGripperCalibrated/ur5e_robotiq_gripper_d415_mount_safety_calibrated.usd>`__
+`here <https://huggingface.co/datasets/UW-Lab/uwlab-assets/resolve/202aff03bdd671ffa3bb0e67a35bbe33c8522242/Robots/UniversalRobots/Ur7eRobotiq2f85Calibrated/ur7e_robotiq_gripper_d415_mount_safety_calibrated.usd>`__
 and open it in Isaac Sim. Replace the UR7e arm in the USD with the URDF of your newly calibrated UR7e. After replacing the arm, relink the joint that attaches the gripper to the arm. This joint connection must be re-established in Isaac Sim for the gripper to remain properly attached.
 
 **3. Verify alignment**
@@ -103,10 +104,12 @@ Place the calibrated USD and a ``metadata.yaml`` side by side:
 .. code::
 
    your_robot/
-     ur5e_robotiq_gripper_d415_mount_safety_calibrated.usd
+     ur7e_robotiq_gripper_d415_mount_safety_calibrated.usd
      metadata.yaml
 
-Copy the base ``metadata.yaml`` from `here <https://huggingface.co/datasets/UW-Lab/uwlab-assets/resolve/isaaclab3/Robots/UniversalRobots/Ur5e2f85RobotiqGripperCalibrated/metadata.yaml>`__ and update the ``calibrated_joints`` (xyz/rpy) and ``link_inertials`` (masses/coms/inertias) sections with the values from your calibrated URDF. The ``sysid`` block will be filled in after :ref:`system identification <sysid-section>` below.
+Copy the base ``metadata.yaml`` from `here <https://huggingface.co/datasets/UW-Lab/uwlab-assets/resolve/202aff03bdd671ffa3bb0e67a35bbe33c8522242/Robots/UniversalRobots/Ur7eRobotiq2f85Calibrated/metadata.yaml>`__ and update the ``calibrated_joints`` (xyz/rpy) and ``link_inertials`` (masses/coms/inertias) sections with the values from your calibrated URDF. The ``sysid`` block will be filled in after :ref:`system identification <sysid-section>` below.
+
+Point ``UR7E_ROBOTIQ_2F85_USD`` in ``source/uwlab_assets/uwlab_assets/robots/ur7e/__init__.py`` at your USD. Training, system identification, FK collection and camera alignment all load the robot from there.
 
 **5. Retrain for changed geometry**
 
@@ -169,7 +172,7 @@ Inspect the overlay plots. A good fit should show close tracking across all join
 
 **4. Save parameters**
 
-Replace the ``sysid`` block in ``metadata.yaml`` (next to your robot USD) with the identified values for ``armature``, ``static_friction``, ``dynamic_ratio``, and ``viscous_friction``. These parameters are used by the calibrated simulation setup. See the current calibrated robot's `metadata.yaml <https://huggingface.co/datasets/UW-Lab/uwlab-assets/resolve/isaaclab3/Robots/UniversalRobots/Ur5e2f85RobotiqGripperCalibrated/metadata.yaml>`_ for reference.
+Replace the ``sysid`` block in ``metadata.yaml`` (next to your robot USD) with the identified values for ``armature``, ``static_friction``, ``dynamic_ratio``, and ``viscous_friction``. These parameters are used by the calibrated simulation setup. Newton has a single Coulomb friction term, so only the product of ``static_friction`` and ``dynamic_ratio`` is identified. See the current calibrated robot's `metadata.yaml <https://huggingface.co/datasets/UW-Lab/uwlab-assets/resolve/202aff03bdd671ffa3bb0e67a35bbe33c8522242/Robots/UniversalRobots/Ur7eRobotiq2f85Calibrated/metadata.yaml>`_ for reference.
 
 **5. Verify motion**
 
@@ -243,7 +246,7 @@ Virtual cameras in simulation must match your real camera poses and intrinsics s
 
 Calibrate the side and wrist cameras one at a time. For each camera: (a) run ArUco calibration and capture a reference RGB on the real robot, (b) convert extrinsics, (c) interactively align the sim camera to the real image, then (d) paste the result into the config. **Unplug the other camera** while calibrating one.
 
-Real-world scripts live in the `diffusion_policy <https://github.com/WEIRDLabUW/diffusion_policy/tree/omnireset>`_ repo (``omnireset`` branch) under ``scripts/sim2real/``. The interactive alignment tool lives in UWLab.
+Real-world scripts live in the `diffusion_policy <https://github.com/UW-Lab/diffusion_policy/tree/2f0bea3fb40bb9b60b38a3193be75835de3868b3>`_ repo (commit ``2f0bea3``) under ``scripts/sim2real/``. The interactive alignment tool lives in UWLab.
 
 .. tab-set::
 

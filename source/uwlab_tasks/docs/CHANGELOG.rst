@@ -19,11 +19,14 @@ Changed
 * The OmniReset and NIST arms share the calibrated joint friction and controller gains, both randomized.
 * Resets and success use each part's symmetry group.
 * The OmniReset and NIST environments run float32 matrix multiplies (``physics_allow_tf32=False``).
+* The UR7e system-identification task and its tools use the training robot and controller on Newton.
 
 Removed
 ^^^^^^^
 
 * Removed the Factory Franka tasks, the UR5e OmniReset configurations and the xArm + LEAP Hand goal-tracking tasks.
+* Removed the Isaac Lab Mimic scripts (``scripts/imitation_learning/isaaclab_mimic`` and
+  ``scripts/imitation_learning/locomanipulation_sdg``); Isaac Lab 3.1 deprecates Mimic.
 
 0.14.0 (2026-09-28)
 ~~~~~~~~~~~~~~~~~~~
