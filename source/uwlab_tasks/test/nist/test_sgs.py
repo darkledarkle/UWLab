@@ -178,6 +178,21 @@ def test_newton_sysid_maps_sliding_friction_and_partial_envs():
     assert "joint_dynamic_friction_coeff" not in friction
 
 
+def _sampler(num_slots: int, num_envs: int = 4, prior_visits: float = 0.0, sgs: bool = True):
+    """The reset sampler's cell table on CPU without an environment: ``num_slots`` bank states, no vision configs."""
+    from uwlab_tasks.manager_based.manipulation.nist.mdp import events
+
+    term = object.__new__(events.reset_accumulator)
+    term.precollecting_phase = False
+    term.sgs, term.sgs_eps, term.sgs_target, term.monitor_history_len = sgs, 1e-4, 0.5, 4
+    term.buffer_size = num_slots
+    term.names = ["air", "assembled", "grasped"]
+    term.readback_asset_pair = None
+    term.vision_term = None
+    term._init_sampler(num_slots, num_envs, None, "cpu", prior_visits=prior_visits)
+    return term
+
+
 def test_four_gpu_layout_and_atomic_checkpoint(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
@@ -211,10 +226,12 @@ def test_checkpoint_restores_gravity_curriculum_and_sgs(monkeypatch, tmp_path):
 
     from uwlab_rl.rsl_rl.runner import AtomicOnPolicyRunner
 
-    def env(difficulties, frac, success):
+    def env(difficulties, frac, outcomes):
         gravity = SimpleNamespace(current_adr_difficulties=difficulties, difficulty_frac=frac, published=0)
         gravity._publish_progress = lambda _env: setattr(gravity, "published", gravity.published + 1)
-        reset = SimpleNamespace(success_rate=success)
+        reset = _sampler(3)
+        if outcomes:
+            reset.record_outcomes(torch.tensor([c for c, _ in outcomes]), torch.tensor([o for _, o in outcomes]))
         # The curriculum manager has no term lookup; its processed configuration holds the term.
         unwrapped = SimpleNamespace(
             curriculum_manager=SimpleNamespace(cfg=SimpleNamespace(gravity=SimpleNamespace(func=gravity))),
@@ -229,11 +246,13 @@ def test_checkpoint_restores_gravity_curriculum_and_sgs(monkeypatch, tmp_path):
         r.logger = SimpleNamespace(save_model=lambda *a: None)
         return r
 
-    trained, _, _ = env(torch.full((4,), 6.0), 0.6, torch.tensor([0.2, 0.7, 0.9]))
+    trained, _, _ = env(torch.full((4,), 6.0), 0.6, [(0, 0.0), (1, 1.0), (1, 0.0), (2, 1.0)])
+    saved_rates = torch.tensor([0.0, 0.5, 1.0])
     path = tmp_path / "model_7.pt"
     runner(trained).save(str(path))
 
-    fresh, gravity, reset = env(torch.zeros(4), 0.0, torch.full((3,), 0.5))
+    fresh, gravity, reset = env(torch.zeros(4), 0.0, [])
+    torch.testing.assert_close(reset.success_rate, torch.full((3,), 0.5))
     # Only the environment-state restore is under test; skip RSL-RL's model/optimizer load, which returns the infos.
     from rsl_rl.runners import OnPolicyRunner
 
@@ -243,27 +262,24 @@ def test_checkpoint_restores_gravity_curriculum_and_sgs(monkeypatch, tmp_path):
     runner(fresh).load(str(path))
     torch.testing.assert_close(gravity.current_adr_difficulties, torch.full((4,), 6.0))
     assert gravity.difficulty_frac == 0.6 and gravity.published == 1
-    torch.testing.assert_close(reset.success_rate, torch.tensor([0.2, 0.7, 0.9]))
+    torch.testing.assert_close(reset.success_rate, saved_rates)
 
     # Played with env.curriculum.gravity=null: the saved gravity is skipped and the SGS rates still load.
-    fixed, _, reset = env(torch.zeros(4), 0.0, torch.full((3,), 0.5))
+    fixed, _, reset = env(torch.zeros(4), 0.0, [])
     fixed.unwrapped.curriculum_manager.cfg.gravity = None
     runner(fixed).load(str(path))
-    torch.testing.assert_close(reset.success_rate, torch.tensor([0.2, 0.7, 0.9]))
+    torch.testing.assert_close(reset.success_rate, saved_rates)
 
 
-def test_checkpoint_keeps_sgs_success_windows(monkeypatch, tmp_path):
+def test_checkpoint_keeps_sgs_success_counts(monkeypatch, tmp_path):
     from types import SimpleNamespace
 
     from rsl_rl.runners import OnPolicyRunner
 
     from uwlab_rl.rsl_rl.runner import AtomicOnPolicyRunner
 
-    from uwlab_tasks.manager_based.manipulation.nist.utils.success_monitor import SuccessMonitor
-
     def env():
-        rate = torch.full((3,), 0.5)
-        reset = SimpleNamespace(success_rate=rate, success_monitor=SuccessMonitor(3, 4, "cpu", rate))
+        reset = _sampler(3)
         get = lambda name: SimpleNamespace(func=reset)  # noqa: E731
         return SimpleNamespace(unwrapped=SimpleNamespace(event_manager=SimpleNamespace(get_term_cfg=get))), reset
 
@@ -275,7 +291,7 @@ def test_checkpoint_keeps_sgs_success_windows(monkeypatch, tmp_path):
         return r
 
     trained, reset = env()
-    reset.success_monitor.success_update(torch.tensor([1, 1, 1]), torch.tensor([1.0, 1.0, 1.0]))
+    reset.record_outcomes(torch.tensor([1, 1, 1]), torch.tensor([1.0, 1.0, 1.0]))
     path = tmp_path / "model_7.pt"
     runner(trained).save(str(path))
 
@@ -284,9 +300,10 @@ def test_checkpoint_keeps_sgs_success_windows(monkeypatch, tmp_path):
         OnPolicyRunner, "load", lambda self, path, *args, **kwargs: torch.load(path, weights_only=False)["infos"]
     )
     runner(fresh).load(str(path))
-    # One failure after three recorded successes: the saved window continues instead of restarting at zero.
-    reset.success_monitor.success_update(torch.tensor([1]), torch.tensor([0.0]))
-    torch.testing.assert_close(reset.success_rate, torch.tensor([0.5, 0.75, 0.5]))
+    # One failure after three recorded successes: the saved counts continue instead of restarting at zero. The other
+    # two states have no outcomes and sit at their group's rate, which is the one of all recorded episodes here.
+    reset.record_outcomes(torch.tensor([1]), torch.tensor([0.0]))
+    torch.testing.assert_close(reset.success_rate, torch.tensor([0.75, 0.75, 0.75]))
 
 
 def test_collision_capacity_scales_with_rank_batch_and_preserves_overrides():
@@ -396,17 +413,11 @@ def test_reset_sampling_preserves_sgs_and_partial_resets(monkeypatch, sgs):
 
     from uwlab_tasks.manager_based.manipulation.nist.mdp import events
 
-    term = object.__new__(events.reset_accumulator)
-    term.precollecting_phase = False
-    term.sgs = sgs
-    term.sgs_eps = 1e-4
-    term.buffer_size = 3
-    term.success_rate = torch.tensor([0.0, 0.5, 1.0])
-    term.sampled_slots = torch.full((4,), -1, dtype=torch.long)
+    term = _sampler(3, sgs=sgs)
+    # Plain per-state means of 0, 0.5 and 1.
+    term.record_outcomes(torch.tensor([0, 1, 1, 2]), torch.tensor([0.0, 1.0, 0.0, 1.0]))
+    torch.testing.assert_close(term.success_rate, torch.tensor([0.0, 0.5, 1.0]))
     term.sampled_tags = torch.full((4,), -1, dtype=torch.long)
-    term.names = ["air", "assembled", "grasped"]
-    term.readback_asset_pair = None
-    term._tag_membership = None
     states = torch.arange(6).reshape(3, 2).float()
     term.buffer = SimpleNamespace(tags=torch.arange(3), sample=lambda ids: states[ids])
     writes = []

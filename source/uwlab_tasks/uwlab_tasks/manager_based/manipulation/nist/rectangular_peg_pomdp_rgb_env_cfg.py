@@ -185,6 +185,8 @@ class NISTRectangularPeg16PomdpRGBEnvCfg(NISTRectangularPeg16PomdpEnvCfg):
 
     def __post_init__(self) -> None:
         super().__post_init__()
+        # One reset sampler over (reset state, vision config): it also chooses each episode's degradation config.
+        self.events.reset_positioning.params["sgs_vision_term"] = "dino.features"
         for name in ("side_camera", "wrist_camera"):
             camera = getattr(self.scene, name)
             camera.height = camera.width = DINO_IMAGE_SIZE

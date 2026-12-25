@@ -38,6 +38,9 @@ from .task_board_env_cfg import make_task_board_reset_positioning
 
 FULL_GRAVITY = (0.0, 0.0, -9.81)  # [m/s^2]
 SGS_TARGET = 0.66
+# How sharply the sampler prefers cells near the target (see ``beta_sampling_probs``), and how many visits' worth of
+# its (family, vision config) group's success rate each cell's estimate starts from.
+SGS_KERNEL = {"sgs_kappa": 5.0, "sgs_temperature": 2.0, "sgs_eps": 1e-5, "sgs_prior_visits": 4.0}
 
 # Policy rate. Physics stays at 100 Hz; the policy acts every CONTROL_DECIMATION ticks (the published recipe uses 10).
 CONTROL_DECIMATION = 5  # 20 Hz
@@ -344,6 +347,7 @@ class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
         self.events.variable_gravity.params["gravity_distribution_params"] = (FULL_GRAVITY, FULL_GRAVITY)
         # Sample reset states whose success rate is near this value most often.
         self.events.reset_positioning.params["sgs_target"] = SGS_TARGET
+        self.events.reset_positioning.params.update(SGS_KERNEL)
         # Closer starts: a smaller box for the board's centre.
         self.events.reset_board.params["pose_range"] = BOARD_RANGE
         # 20 Hz policy. The reward manager multiplies every weight by the policy step, so per-second penalties are

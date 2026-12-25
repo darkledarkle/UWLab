@@ -26,9 +26,10 @@ from isaaclab.managers import ManagerTermBase
 from isaaclab.utils.assets import retrieve_file_path
 
 from ...assembly_symmetry import apply, sample_pose
+from ..utils.cell_success import SGS_ESTIMATORS, CellSuccessCounts
 from ..utils.state_buffer import StateBuffer
 from ..utils.state_ops import get_reset_state, reset_state_dim, set_reset_state
-from ..utils.success_monitor import SuccessMonitor
+from .vision_degradation import CONFIGS
 
 if TYPE_CHECKING:
     from isaaclab.assets import Articulation
@@ -873,9 +874,15 @@ class reset_strategy_chooser(ManagerTermBase):
 class reset_accumulator(ManagerTermBase):
     """Collect collision-free grasped states, then sample them on subsequent resets.
 
-    Store states relative to environment origins, tagged by reset strategy. SGS
-    weights individual states by success; disabling SGS samples uniformly.
-    Per-state success averages also drive the gravity curriculum.
+    Store states relative to environment origins, tagged by reset strategy.
+
+    The sampler works on cells. A cell is one (bank state, vision config) pair when ``sgs_vision_term`` names the
+    observation term that owns a :class:`~.vision_degradation.VisionDegradation` (``"group.term"``), over the
+    configs that term enables (weight above zero; the weights are not used otherwise). Without it a cell is one
+    bank state. Cell ``slot * C + c`` is bank state ``slot`` with the ``c``-th enabled config. Each reset draws a cell
+    per environment, which fixes its reset state and the vision config of the episode; the episode's outcome is
+    recorded on that cell. SGS weights cells by their estimated success (see :class:`~..utils.cell_success
+    .TableEstimator`); disabling SGS samples cells uniformly. :attr:`success_rate` also drives the gravity curriculum.
     """
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedRLEnv):
@@ -922,19 +929,24 @@ class reset_accumulator(ManagerTermBase):
         self.names: list[str] = list(chooser.names)
         num_tags = len(self.names)
 
-        self.success_rate = torch.full((buffer_size,), float(self.sgs_target), device=env.device)
-        self.success_monitor = SuccessMonitor(
-            num_slots=buffer_size,
-            history_len=self.monitor_history_len,
-            device=env.device,
-            success_rate=self.success_rate,
+        # Enabled vision configs, as indices into ``CONFIGS``; None without a vision degradation.
+        self.vision_term: str | None = cfg.params.get("sgs_vision_term")
+        config_ids = None
+        if self.vision_term:
+            group, term = self.vision_term.split(".")
+            weights = getattr(getattr(env.cfg.observations, group), term).params["degradation"]["weights"]
+            config_ids = [i for i, name in enumerate(CONFIGS) if float(weights.get(name, 0.0)) > 0.0]
+            if len({float(weights[CONFIGS[i]]) for i in config_ids}) > 1:
+                print("[reset_accumulator] unequal vision config weights are ignored: enabled configs are equal")
+        self._init_sampler(
+            buffer_size,
+            env.num_envs,
+            config_ids,
+            env.device,
+            prior_visits=float(cfg.params.get("sgs_prior_visits", 0.0)),
+            group_horizon=int(cfg.params.get("sgs_group_horizon", 1000)),
+            estimator=cfg.params.get("sgs_estimator", "table"),
         )
-        self.sampled_slots = torch.full((env.num_envs,), -1, dtype=torch.long, device=env.device)
-        # Reset family of each environment's current episode (read by DAgger's per-family metrics).
-        self.sampled_tags = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
-        self.last_sampling_probs = torch.ones(buffer_size, device=env.device) / buffer_size
-        # (slots, strategies) membership of the filled bank, built on the first reset after collection.
-        self._tag_membership: torch.Tensor | None = None
 
         # Per-tag quotas for balanced precollection (even split, remainder to first tags).
         base = buffer_size // num_tags
@@ -955,6 +967,129 @@ class reset_accumulator(ManagerTermBase):
         for tag, term in self._keypoint_terms.items():
             edges = torch.round(torch.cumsum(term.shares, dim=0) / term.shares.sum() * tag_quotas[tag]).long()
             self._quotas[tag, : len(edges)] = torch.diff(edges, prepend=edges.new_zeros(1))
+
+    def _init_sampler(
+        self,
+        buffer_size: int,
+        num_envs: int,
+        config_ids: list[int] | None,
+        device,
+        prior_visits: float = 4.0,
+        group_horizon: int = 1000,
+        estimator: str = "table",
+    ) -> None:
+        """Build the cell table: ``buffer_size`` bank states times the enabled vision configs ``config_ids``."""
+        if config_ids is not None and not config_ids:
+            raise ValueError("The vision degradation enables no config")
+        self.config_names: list[str] = [] if config_ids is None else [CONFIGS[i] for i in config_ids]
+        # ``CONFIGS`` index of each of the sampler's configs.
+        self.config_ids = torch.tensor(config_ids or [0], dtype=torch.long, device=device)
+        self.num_configs = len(self.config_ids)
+        self.num_cells = buffer_size * self.num_configs
+        self.sgs_estimator_name = estimator
+        self.counts = CellSuccessCounts(
+            self.num_cells, len(self.names) * self.num_configs, self.monitor_history_len, group_horizon, device
+        )
+        self.estimator = SGS_ESTIMATORS[estimator](self.counts, self.sgs_target, prior_visits)
+        self._estimate: torch.Tensor | None = None
+        self.sampled_slots = torch.full((num_envs,), -1, dtype=torch.long, device=device)
+        # Which of the sampler's configs each environment's current episode runs (an index into ``config_ids``).
+        self.sampled_configs = torch.zeros(num_envs, dtype=torch.long, device=device)
+        # Reset family of each environment's current episode (read by DAgger's per-family metrics).
+        self.sampled_tags = torch.zeros(num_envs, dtype=torch.long, device=device)
+        self.last_sampling_probs = torch.ones(self.num_cells, device=device) / self.num_cells
+        self._uniform_probs = self.last_sampling_probs
+        # Set on the first reset after collection, when the family of every bank state is known.
+        self._bound = False
+        self._degradation = None
+
+    @property
+    def success_rate(self) -> torch.Tensor:
+        """``(cells,)`` estimated success of every cell, in cell order (``slot * num_configs + config``).
+
+        Its mean is what the gravity curriculum reads. A cell without outcomes carries its group's recent rate, so
+        the mean follows the groups while the table is sparse and the cells themselves once they have been visited.
+        """
+        if self._estimate is None:
+            self._estimate = self.estimator.predict()
+        return self._estimate
+
+    def cell_of(self, slots: torch.Tensor, configs: torch.Tensor) -> torch.Tensor:
+        """Cell of bank states ``slots`` with the sampler's configs ``configs``."""
+        return slots * self.num_configs + configs
+
+    def slot_and_config(self, cells: torch.Tensor) -> tuple[torch.Tensor, torch.Tensor]:
+        """Bank state and sampler config of ``cells``; the inverse of :meth:`cell_of`."""
+        return torch.div(cells, self.num_configs, rounding_mode="floor"), cells % self.num_configs
+
+    def record_outcomes(self, cells: torch.Tensor, outcomes: torch.Tensor) -> None:
+        """Count finished episodes that ran ``cells`` with success ``outcomes`` (0 or 1)."""
+        self.counts.update(cells, outcomes)
+        self.estimator.update(cells, outcomes)
+        self._estimate = None
+
+    def sgs_state_dict(self) -> dict:
+        """Everything a resumed run needs to continue this sampler, for checkpoints."""
+        return {
+            "counts": self.counts.state_dict(),
+            "num_cells": self.num_cells,
+            "configs": list(self.config_names),
+            "estimator": self.sgs_estimator_name,
+        }
+
+    def load_sgs_state_dict(self, state: dict) -> str | None:
+        """Restore :meth:`sgs_state_dict`. Returns what does not fit, leaving the table untouched, or None."""
+        if not isinstance(state, dict) or "counts" not in state:
+            return "not a cell table"
+        if state.get("configs") != list(self.config_names):
+            return f"saved vision configs {state.get('configs')} differ from {list(self.config_names)}"
+        problem = self.counts.load_state_dict(state["counts"])
+        if problem is None:
+            self._estimate = None
+        return problem
+
+    def _bind(self, env: ManagerBasedRLEnv) -> None:
+        """Group the cells by reset family and find the vision degradation the sampler sets the configs of."""
+        num_tags, num_configs = len(self.names), self.num_configs
+        tags = self.buffer.tags[: self.buffer_size]
+        configs = torch.arange(num_configs, device=tags.device)
+        self.counts.cell_group = (tags.clamp_min(0).unsqueeze(1) * num_configs + configs).flatten()
+        self._group_cells = (
+            torch.bincount(self.counts.cell_group, minlength=num_tags * num_configs)
+            .view(num_tags, num_configs)
+            .to(self.last_sampling_probs.dtype)
+        )
+        self._logged_tags = [i for i in range(num_tags) if self._group_cells[i].sum() > 0]
+        keys = [f"SGS/{kind}/{self.names[i]}" for kind in ("success_rate", "prob") for i in self._logged_tags]
+        keys += [f"SGS/{kind}/{name}" for kind in ("success_rate", "prob") for name in self.config_names]
+        suffixes = [f"/{name}" for name in self.config_names] or [""]
+        keys += [f"SGS/group_success/{self.names[i]}{suffix}" for i in self._logged_tags for suffix in suffixes]
+        self._log_keys = keys + ["SGS/cells_visited_frac"]
+        self._estimate = None
+        if self.vision_term:
+            degradation = getattr(env, "_vision_degradation", None)
+            if degradation is None:
+                raise RuntimeError(
+                    f"sgs_vision_term={self.vision_term!r} but the environment has no vision degradation"
+                )
+            if (degradation.weights > 0).nonzero().flatten().tolist() != self.config_ids.tolist():
+                raise RuntimeError("The vision degradation enables other configs than the reset sampler was built with")
+            self._degradation = degradation
+        self._bound = True
+
+    def _log_values(self, probs: torch.Tensor) -> dict[str, torch.Tensor]:
+        """Per-family, per-config and per-group aggregates of the cell table and of the sampling probabilities."""
+        shape = self._group_cells.shape
+        groups = self.counts.cell_group
+        estimate = torch.zeros(self._group_cells.numel(), device=probs.device).index_add_(0, groups, self.success_rate)
+        estimate, prob = estimate.view(shape), torch.zeros_like(estimate).index_add_(0, groups, probs).view(shape)
+        tags = self._logged_tags
+        values = [(estimate.sum(1) / self._group_cells.sum(1).clamp_min(1.0))[tags], prob.sum(1)[tags]]
+        if self.config_names:
+            values += [estimate.sum(0) / self._group_cells.sum(0).clamp_min(1.0), prob.sum(0)]
+        values += [self.estimator.group_rate().view(shape)[tags].flatten()]
+        values += [(self.counts.visits > 0).to(probs.dtype).mean().unsqueeze(0)]
+        return dict(zip(self._log_keys, torch.cat(values).unbind(0)))
 
     def _precollect(self, env: ManagerBasedRLEnv, reset_term: EventTermCfg) -> None:
         """Fill the buffer with validated, tagged candidate states over all envs."""
@@ -1038,6 +1173,10 @@ class reset_accumulator(ManagerTermBase):
         sgs_kappa: float = 1.0,
         sgs_temperature: float = 2.0,
         sgs_eps: float = 1e-4,
+        sgs_prior_visits: float = 0.0,
+        sgs_group_horizon: int = 1000,
+        sgs_estimator: str = "table",
+        sgs_vision_term: str | None = None,
         monitor_history_len: int = 100,
         success_term: str = "success",
         precollect_load_path: str = "",
@@ -1066,41 +1205,41 @@ class reset_accumulator(ManagerTermBase):
         if env_ids.numel() == 0:
             return
 
+        if not self._bound:
+            self._bind(env)
+
+        prev_slots, prev_configs = self.sampled_slots[env_ids], self.sampled_configs[env_ids]
+        valid = prev_slots >= 0  # skip envs that haven't sampled yet
+        if self._degradation is not None:
+            ran = self._degradation.config[env_ids]
+            if not torch.equal(ran[valid], self.config_ids[prev_configs[valid]]):
+                raise RuntimeError("An episode ran another vision config than the one the reset sampler drew for it")
+
         try:
             succ = env.termination_manager.get_term(success_term)[env_ids].float()
         except Exception:
             succ = None
 
-        if succ is not None:
-            prev_slots = self.sampled_slots[env_ids]
-            valid = prev_slots >= 0  # skip envs that haven't sampled yet
-            if valid.any():
-                self.success_monitor.success_update(prev_slots[valid], succ[valid])
+        if succ is not None and valid.any():
+            self.record_outcomes(self.cell_of(prev_slots[valid], prev_configs[valid]), succ[valid])
 
         if self.sgs:
             probs = beta_sampling_probs(self.success_rate, sgs_target, sgs_kappa, sgs_temperature, self.sgs_eps)
         else:
-            probs = torch.ones(self.buffer_size, device=env.device) / self.buffer_size
+            probs = self._uniform_probs
         self.last_sampling_probs = probs
 
-        # Log per-strategy aggregates.
-        log = env.extras.setdefault("log", {}) if hasattr(env, "extras") else None
-        if log is not None:
-            if self._tag_membership is None:
-                tags = self.buffer.tags
-                membership = torch.nn.functional.one_hot(tags.clamp_min(0), len(self.names)) * (tags >= 0).unsqueeze(1)
-                self._tag_membership = membership.to(probs.dtype)
-                self._logged_tags = [(i, name) for i, name in enumerate(self.names) if membership[:, i].any()]
-            counts = self._tag_membership.sum(dim=0).clamp_min(1.0)
-            success_rate = (self.success_rate @ self._tag_membership) / counts
-            prob = probs @ self._tag_membership
-            for i, name in self._logged_tags:
-                log[f"SGS/success_rate/{name}"] = success_rate[i]
-                log[f"SGS/prob/{name}"] = prob[i]
+        # Log per-family, per-config and per-group aggregates.
+        if hasattr(env, "extras"):
+            env.extras.setdefault("log", {}).update(self._log_values(probs))
 
-        slot_idx = torch.multinomial(probs, len(env_ids), replacement=True)
+        slot_idx, config_idx = self.slot_and_config(torch.multinomial(probs, len(env_ids), replacement=True))
         self.sampled_slots[env_ids] = slot_idx
+        self.sampled_configs[env_ids] = config_idx
         self.sampled_tags[env_ids] = self.buffer.tags[slot_idx]
+        if self._degradation is not None:
+            # The observation manager resets after the reset events: the degradation then takes these configs.
+            self._degradation.assign(env_ids, self.config_ids[config_idx])
         states = self.buffer.sample(slot_idx)
         set_reset_state(env, states, env_ids, reset_assets, is_relative=True)
 

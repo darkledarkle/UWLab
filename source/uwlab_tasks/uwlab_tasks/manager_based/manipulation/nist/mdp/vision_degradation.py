@@ -35,6 +35,9 @@ class VisionDegradation:
     * ``intermittent_*``: each camera alternates on its own between live stretches and frozen stretches that hold
       its last frame. The first frame of an episode is always live. With ``never_return_prob`` one camera freezes at
       a random time and stays frozen.
+
+    :meth:`reset` draws each environment's config by the cfg weights, unless a reset sampler chooses the configs
+    with :meth:`assign`. From its first call on, every reset must follow an assignment for the same environments.
     """
 
     def __init__(self, cfg: dict, num_envs: int, cameras: int, device: str, step_dt: float, episode_s: float):
@@ -44,6 +47,9 @@ class VisionDegradation:
         self.weights = torch.tensor(weights, device=device)
         z = lambda *shape, dtype=torch.float32: torch.zeros(num_envs, *shape, device=device, dtype=dtype)  # noqa: E731
         self.config = z(dtype=torch.long)
+        # Configs chosen by the reset sampler for the next reset of each env, and which of them are still unused.
+        self.assigned: torch.Tensor | None = None
+        self.assigned_fresh = z(dtype=torch.bool)
         self.sigma_px, self.noise_std = z(), z()
         self.occlusion_share = z(cameras)
         self.occlusion_mask, self.occlusion_paint = None, None
@@ -64,11 +70,26 @@ class VisionDegradation:
         for level, level_cfg in self.cfg.get(kind, {}).items():
             yield level_cfg, ids[self.config[ids] == CONFIGS.index(f"{kind}_{level}")]
 
+    def assign(self, ids: torch.Tensor, configs: torch.Tensor) -> None:
+        """Set the config (an index into ``CONFIGS``) that the next :meth:`reset` of envs ``ids`` starts."""
+        if (self.weights[configs] <= 0).any():
+            raise ValueError("A reset sampler assigned a vision config whose weight is zero")
+        if self.assigned is None:
+            self.assigned = torch.zeros_like(self.config)
+        self.assigned[ids] = configs
+        self.assigned_fresh[ids] = True
+
     def reset(self, ids: torch.Tensor) -> None:
         k = ids.numel()
         if k == 0:
             return
-        self.config[ids] = torch.multinomial(self.weights, k, replacement=True)
+        if self.assigned is None:
+            self.config[ids] = torch.multinomial(self.weights, k, replacement=True)
+        else:
+            if not self.assigned_fresh[ids].all():
+                raise RuntimeError("Vision degradation reset before the reset sampler chose this episode's config")
+            self.config[ids] = self.assigned[ids]
+            self.assigned_fresh[ids] = False
         self.step[ids] = 0
         self.frozen[ids] = False
         self.timer[ids] = 0

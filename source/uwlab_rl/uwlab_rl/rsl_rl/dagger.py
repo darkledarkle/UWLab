@@ -361,13 +361,13 @@ class DAggerSplitRunner(AtomicOnPolicyRunner, DistillationRunner):
         # SGS estimates only matter when the reset term samples with SGS (DAgger turns it off).
         with contextlib.suppress(AttributeError, KeyError, ValueError):
             if self.env.unwrapped.event_manager.get_term_cfg("reset_positioning").params.get("sgs", False):
-                keys_list.append(("sgs_success_rate",))
+                keys_list.append(("sgs_cells",))
         for keys in keys_list:
             part = {k: state[k] for k in keys if k in state}
             if not part:
                 continue
             try:
-                _restore_curriculum_state(self.env.unwrapped, part)
+                _restore_curriculum_state(self.env.unwrapped, part, path)
                 print(f"[DAggerSplitRunner] restored {sorted(part)} from {path}")
             except (AttributeError, KeyError, ValueError):
                 print(f"[DAggerSplitRunner] environment has no term for {sorted(part)}; not restored")
