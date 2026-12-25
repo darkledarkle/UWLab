@@ -14,10 +14,13 @@ from . import image_perturbations as ip
 CONFIGS = (
     "clean",
     "intermittent_easy",
+    "intermittent_medium",
     "intermittent_hard",
     "blur_noise_easy",
+    "blur_noise_medium",
     "blur_noise_hard",
     "occlusion_easy",
+    "occlusion_medium",
     "occlusion_hard",
 )
 
@@ -25,7 +28,10 @@ CONFIGS = (
 class VisionDegradation:
     """State of the degradation each environment runs, for ``cameras`` cameras.
 
-    * ``blur_noise_*``: one blur width and noise level per episode, same for both cameras, fresh noise every frame.
+    Each disturbance type has the levels its cfg entry lists (``easy``, ``medium``, ``hard``).
+
+    * ``blur_noise_*``: one blur width and noise level per episode for each camera, drawn independently inside the
+      level's range, fresh noise every frame.
     * ``occlusion_*``: one covered share per episode split at random between the cameras; the shapes stay put.
     * ``intermittent_*``: each camera alternates on its own between live stretches and frozen stretches that hold
       its last frame. The first frame of an episode is always live. With ``never_return_prob`` one camera freezes at
@@ -39,7 +45,7 @@ class VisionDegradation:
         self.weights = torch.tensor(weights, device=device)
         z = lambda *shape, dtype=torch.float32: torch.zeros(num_envs, *shape, device=device, dtype=dtype)  # noqa: E731
         self.config = z(dtype=torch.long)
-        self.sigma_px, self.noise_std = z(), z()
+        self.sigma_px, self.noise_std = z(cameras), z(cameras)
         self.occlusion_share = z(cameras)
         self.occlusion_mask, self.occlusion_paint = None, None
         self.frozen_range, self.live_range = z(2), z(2)  # [steps]
@@ -52,11 +58,13 @@ class VisionDegradation:
         self.reset(torch.arange(num_envs, device=device))
 
     def _uniform(self, bounds: tuple[float, float], count: int) -> torch.Tensor:
-        return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(count, device=self.device)
+        """One draw per camera, ``(count, cameras)``."""
+        return bounds[0] + (bounds[1] - bounds[0]) * torch.rand(count, self.cameras, device=self.device)
 
-    def _mask(self, prefix: str) -> tuple[torch.Tensor, torch.Tensor]:
-        easy, hard = CONFIGS.index(prefix + "_easy"), CONFIGS.index(prefix + "_hard")
-        return self.config == easy, self.config == hard
+    def _levels(self, kind: str, ids: torch.Tensor):
+        """Each level the cfg lists for ``kind`` with the envs of ``ids`` that run it."""
+        for level, level_cfg in self.cfg.get(kind, {}).items():
+            yield level_cfg, ids[self.config[ids] == CONFIGS.index(f"{kind}_{level}")]
 
     def reset(self, ids: torch.Tensor) -> None:
         k = ids.numel()
@@ -72,13 +80,11 @@ class VisionDegradation:
         self.frozen_range[ids] = 0.0
         self.live_range[ids] = 0.0
         self.never_step[ids] = self.episode_steps + 1
-        for level, mask in zip(("easy", "hard"), self._mask("blur_noise")):
-            sel = ids[mask[ids]]
-            self.sigma_px[sel] = self._uniform(self.cfg["blur_noise"][level]["sigma_px"], sel.numel())
-            self.noise_std[sel] = self._uniform(self.cfg["blur_noise"][level]["noise_std"], sel.numel())
-        for level, mask in zip(("easy", "hard"), self._mask("occlusion")):
-            sel = ids[mask[ids]]
-            total = torch.full((sel.numel(),), float(self.cfg["occlusion"][level]), device=self.device)
+        for level_cfg, sel in self._levels("blur_noise", ids):
+            self.sigma_px[sel] = self._uniform(level_cfg["sigma_px"], sel.numel())
+            self.noise_std[sel] = self._uniform(level_cfg["noise_std"], sel.numel())
+        for level_total, sel in self._levels("occlusion", ids):
+            total = torch.full((sel.numel(),), float(level_total), device=self.device)
             self.occlusion_share[sel] = ip.split_occlusion(total, self.cameras)
         share = self.occlusion_share[ids].flatten()
         mask, paint = ip.occlusion_layout(share, **self.cfg.get("occlusion_shapes", {}))
@@ -87,9 +93,7 @@ class VisionDegradation:
             self.occlusion_paint = torch.zeros(self.n, self.cameras, *paint.shape[1:], device=self.device)
         self.occlusion_mask[ids] = mask.unflatten(0, (k, self.cameras))
         self.occlusion_paint[ids] = paint.unflatten(0, (k, self.cameras))
-        for level, mask in zip(("easy", "hard"), self._mask("intermittent")):
-            sel = ids[mask[ids]]
-            level_cfg = self.cfg["intermittent"][level]
+        for level_cfg, sel in self._levels("intermittent", ids):
             for name, store in (("frozen_s", self.frozen_range), ("live_s", self.live_range)):
                 store[sel] = torch.tensor(level_cfg[name], device=self.device) / self.dt
             lost = sel[torch.rand(sel.numel(), device=self.device) < level_cfg.get("never_return_prob", 0.0)]
@@ -99,10 +103,12 @@ class VisionDegradation:
     def degrade(self, camera: int, image: torch.Tensor, ids: torch.Tensor | None = None) -> torch.Tensor:
         """Blur + noise and occlusion for one camera's ``(M, 3, H, W)`` images in [0, 1], rows being envs ``ids``."""
         ids = torch.arange(self.n, device=self.device) if ids is None else ids
-        sel = (self.sigma_px[ids] > 0).nonzero(as_tuple=True)[0]
+        sel = (self.sigma_px[ids, camera] > 0).nonzero(as_tuple=True)[0]
         if sel.numel():
             image = image.clone()
-            image[sel] = ip.blur_and_noise(image[sel], self.sigma_px[ids[sel]], self.noise_std[ids[sel]])
+            image[sel] = ip.blur_and_noise(
+                image[sel], self.sigma_px[ids[sel], camera], self.noise_std[ids[sel], camera]
+            )
         sel = (self.occlusion_share[ids, camera] > 0).nonzero(as_tuple=True)[0]
         if sel.numel():
             image = image.clone()

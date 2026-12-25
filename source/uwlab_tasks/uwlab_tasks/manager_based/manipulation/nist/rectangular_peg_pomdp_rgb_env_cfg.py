@@ -58,18 +58,22 @@ EXPOSURE = {"gain": (0.85, 1.15), "tint": 0.03}
 DINO_IMAGE_SIZE = 128  # 8 x 8 patches per camera
 """Square render size [px]: a 14 x 14 grid of 16 px patches per camera."""
 
-# Blur + noise levels (blur width [px] at 224 px, noise std on a 0-1 image scale), drawn uniformly per episode.
+# Each disturbance type has three levels; medium fills the gap between easy and hard.
+# Blur + noise levels (blur width [px] at 224 px, noise std on a 0-1 image scale). Each camera draws its own blur
+# width and noise std uniformly inside the level's range once per episode, so the two views differ within a level.
 BLUR_NOISE_LEVELS = {
     "easy": {"sigma_px": (3.0, 5.0), "noise_std": (0.10, 0.20)},
+    "medium": {"sigma_px": (6.0, 9.0), "noise_std": (0.20, 0.25)},
     "hard": {"sigma_px": (10.0, 14.0), "noise_std": (0.25, 0.35)},
 }
 # Occlusion levels: share of the image covered, summed over the side and wrist cameras and split at random per
 # episode, so one view is usually much clearer than the other.
-OCCLUSION_TOTALS = {"easy": 0.60, "hard": 1.00}
+OCCLUSION_TOTALS = {"easy": 0.60, "medium": 0.80, "hard": 1.00}
 # Intermittent frames: each camera, on its own schedule, alternates live stretches with frozen stretches [s] that hold
 # its last frame. With ``never_return_prob`` one camera freezes at a random time and stays frozen.
 INTERMITTENT_LEVELS = {
     "easy": {"frozen_s": (0.5, 2.0), "live_s": (0.5, 2.0), "never_return_prob": 0.0},
+    "medium": {"frozen_s": (0.75, 3.0), "live_s": (0.5, 1.5), "never_return_prob": 0.05},
     "hard": {"frozen_s": (1.0, 4.0), "live_s": (0.5, 1.0), "never_return_prob": 0.15},
 }
 # Share of episodes per degradation config; an environment keeps its config for the whole episode.
