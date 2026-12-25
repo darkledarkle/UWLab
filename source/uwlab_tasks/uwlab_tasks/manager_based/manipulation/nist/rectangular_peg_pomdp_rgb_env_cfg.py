@@ -108,6 +108,7 @@ class PomdpRGBObservationsCfg(PomdpObservationsCfg):
             params={
                 "sensor_cfgs": [SceneEntityCfg("side_camera"), SceneEntityCfg("wrist_camera")],
                 "exposure": EXPOSURE,
+                "compile": "max-autotune-no-cudagraphs",  # about a third less backbone time, a minute at startup
                 "degradation": {
                     "weights": DEGRADATION_WEIGHTS,
                     "blur_noise": BLUR_NOISE_LEVELS,

@@ -43,6 +43,10 @@ class dino_patch_features(ManagerTermBase):
             tag.split(".")[0], pretrained=True, num_classes=0, pretrained_cfg_overlay=dict(file=weights)
         )
         self.model = model.to(env.device, torch.bfloat16).eval().requires_grad_(False)
+        # torch.compile mode for the backbone, or None. Batch sizes vary (frozen cameras are skipped), hence dynamic.
+        self.encode = self.model.forward_features
+        if cfg.params.get("compile"):
+            self.encode = torch.compile(self.model.forward_features, mode=cfg.params["compile"], dynamic=True)
         shape = (1, 3, 1, 1)
         self.mean = torch.tensor(model.pretrained_cfg["mean"], device=env.device).view(shape)
         self.std = torch.tensor(model.pretrained_cfg["std"], device=env.device).view(shape)
@@ -78,6 +82,16 @@ class dino_patch_features(ManagerTermBase):
             ids = torch.arange(self._env.num_envs, device=self._env.device)
             self.degradation.reset(ids if env_ids is None else ids[env_ids])
 
+    def _features(self, x: torch.Tensor) -> torch.Tensor:
+        try:
+            return self.encode(x)
+        except Exception as error:  # compilation happens on the first call and needs a working compiler toolchain
+            if self.encode == self.model.forward_features:
+                raise
+            print(f"[dino_patch_features] torch.compile failed, running the backbone uncompiled: {error!r}")
+            self.encode = self.model.forward_features
+            return self.encode(x)
+
     @torch.no_grad()
     def __call__(
         self,
@@ -90,6 +104,7 @@ class dino_patch_features(ManagerTermBase):
         degradation: dict | None = None,
         pose_term: ObservationTermCfg | None = None,
         keep_images: bool | None = None,
+        compile: str | None = None,
     ) -> torch.Tensor:
         views = []
         if self.debug_images is not None:
@@ -114,7 +129,7 @@ class dino_patch_features(ManagerTermBase):
             if self.debug_images is not None:
                 self.debug_images.append(image)
             x = ((image - self.mean) / self.std).to(torch.bfloat16)
-            tokens = [self.model.forward_features(x[i : i + chunk]) for i in range(0, x.shape[0], chunk)]
+            tokens = [self._features(x[i : i + chunk]) for i in range(0, x.shape[0], chunk)]
             tokens = torch.cat(tokens)[:, self.model.num_prefix_tokens :].to(self.store_dtype)
             if self.degradation is None:
                 views.append(tokens)
