@@ -67,7 +67,9 @@ BLUR_NOISE_LEVELS = {
 }
 # Occlusion levels: share of the image covered, summed over the side and wrist cameras and split at random per
 # episode, so one view is usually much clearer than the other.
-OCCLUSION_TOTALS = {"easy": 0.60, "medium": 0.80, "hard": 1.00}
+OCCLUSION_TOTALS = {"easy": 0.60, "medium": 0.80, "hard": 1.10}
+# Each occluding shape is drawn at this share of the image area (then trimmed to the coverage still missing).
+OCCLUSION_SHAPES = {"shape_area_range": (0.15, 0.40)}
 # Intermittent frames: each camera, on its own schedule, alternates live stretches with frozen stretches [s] that hold
 # its last frame. With ``never_return_prob`` one camera freezes at a random time and stays frozen.
 INTERMITTENT_LEVELS = {
@@ -105,6 +107,7 @@ class PomdpRGBObservationsCfg(PomdpObservationsCfg):
                     "weights": DEGRADATION_WEIGHTS,
                     "blur_noise": BLUR_NOISE_LEVELS,
                     "occlusion": OCCLUSION_TOTALS,
+                    "occlusion_shapes": OCCLUSION_SHAPES,
                     "intermittent": INTERMITTENT_LEVELS,
                 },
                 "pose_term": _hand_pose(),

@@ -23,6 +23,7 @@ def _degradation(num_envs: int, only: tuple[str, ...] | None = None) -> VisionDe
         "weights": rgb_cfg.DEGRADATION_WEIGHTS if only is None else {name: 1.0 for name in only},
         "blur_noise": rgb_cfg.BLUR_NOISE_LEVELS,
         "occlusion": rgb_cfg.OCCLUSION_TOTALS,
+        "occlusion_shapes": rgb_cfg.OCCLUSION_SHAPES,
         "intermittent": rgb_cfg.INTERMITTENT_LEVELS,
     }
     return VisionDegradation(cfg, num_envs, 2, "cpu", STEP_DT, EPISODE_S)
