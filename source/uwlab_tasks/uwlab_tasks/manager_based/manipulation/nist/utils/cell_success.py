@@ -14,7 +14,10 @@ import torch
 import torch.nn.functional as F
 
 PREDICTION_FLOOR = 0.01
-"""Learned predictions are clamped to ``[floor, 1 - floor]``; the log loss clamps every estimator's the same way."""
+"""The logged log loss clamps every estimator's predictions to ``[floor, 1 - floor]``."""
+
+GIST_PREDICTION_FLOOR = 1e-4
+"""The learned estimator's cached predictions are clamped to ``[floor, 1 - floor]``."""
 
 
 class CellSuccessCounts:
@@ -78,6 +81,11 @@ class TableEstimator:
     :meth:`predict`.
     """
 
+    kernel_eps: float | None = None
+    """None: the sampler applies its own kernel with ``sgs_eps``. A number selects the GIST kernel with that eps."""
+    uniform_sampling = False
+    """True while the sampler must draw cells uniformly instead of from the kernel."""
+
     def __init__(self, counts: CellSuccessCounts, target: float, prior_visits: float, **unused):
         self.counts, self.target, self.prior_visits = counts, float(target), float(prior_visits)
 
@@ -90,6 +98,9 @@ class TableEstimator:
     def advance(self, step: int) -> bool:
         """Called with the environment step count at every reset; True when the predictions changed."""
         return False
+
+    def sync(self, step: int) -> None:
+        """Called with the environment step count before a checkpoint is written."""
 
     def log_values(self) -> dict[str, torch.Tensor]:
         return {}
@@ -144,7 +155,7 @@ class PrequentialScore:
 
 
 class GistEstimator:
-    """Success of a cell predicted from a descriptor of the cell by a small MLP ensemble, in the style of GIST.
+    """Success of a cell predicted from a descriptor of the cell by an MLP ensemble, as in GIST (arXiv 2612.22333).
 
     Cells with similar descriptors share evidence. The descriptor of cell (state, config) is the bank state's vector
     standardised over the bank (constant dimensions dropped, clipped to +-5), a one-hot of its reset family, a one-hot
@@ -152,11 +163,18 @@ class GistEstimator:
     to the ``(states, d_s)`` state features and to the ``(configs, d_c)`` config features separately and the two are
     summed, which equals the layer applied to their concatenation.
 
-    The ``members`` MLPs (two hidden layers, SiLU) are stacked along a leading dimension. Finished episodes go into
-    a ring buffer; every ``refresh_steps`` environment steps the members take ``updates`` Adam steps on minibatches
-    drawn with weights ``exp(-age / tau)`` (age in refreshes), each member on its own Poisson(1) bootstrap of the
-    minibatch, and the mean member probability of every cell is cached, clamped to ``[0.01, 0.99]``. :meth:`predict`
-    returns that cache; until the buffer has held ``min_episodes`` episodes at a refresh it returns the table estimate.
+    The ``members`` independently initialised MLPs (``layers`` hidden layers of ``hidden`` units, ReLU) are stacked
+    along a leading dimension. Time is counted in PPO updates of ``steps_per_update`` environment steps: update ``u``
+    is the ``u``-th rollout, and it continues across a resume. Finished episodes go into a ring buffer stamped with
+    the update they finished in. At the first reset of every ``refresh_updates``-th update each member takes
+    ``grad_steps`` Adam steps, each on its own minibatch drawn uniformly with replacement from the buffer, on the
+    binary cross-entropy weighted by ``exp(-(u - stamp) / tau)`` and normalised per minibatch; then the mean member
+    probability of every cell is cached, clamped to ``[1e-4, 1 - 1e-4]``.
+
+    During the first ``warmup_updates`` updates the sampler draws cells uniformly (:attr:`uniform_sampling`) while
+    the ensemble already trains, and :meth:`predict` returns the table estimate. From the first refresh at or after
+    ``warmup_updates`` on, :meth:`predict` returns the cached ensemble prediction and the sampler applies the GIST
+    kernel with ``eps``.
 
     Random numbers come from the estimator's own generator, so it does not shift the environment's random stream.
     """
@@ -170,24 +188,35 @@ class GistEstimator:
         num_families: int = 1,
         config_width: int = 1,
         seed: int = 0,
-        buffer: int = 200_000,
-        tau: float = 20.0,
-        refresh_steps: int = 32,
-        updates: int = 20,
-        min_episodes: int = 512,
+        steps_per_update: int | None = None,
+        buffer: int = 1_000_000,
+        tau: float = 100.0,
+        refresh_updates: int = 5,
+        grad_steps: int = 20,
+        warmup_updates: int = 20,
         batch_size: int = 4096,
-        learning_rate: float = 1e-3,
+        learning_rate: float = 3e-4,
         members: int = 5,
-        hidden: int = 128,
+        hidden: int = 256,
+        layers: int = 3,
+        eps: float = 1e-8,
         chunk_states: int = 2048,
     ):
+        if steps_per_update is None or int(steps_per_update) < 1:
+            raise ValueError(
+                "The gist estimator counts time in PPO updates: set sgs_gist_steps_per_update to the agent's"
+                " num_steps_per_env"
+            )
+        if int(refresh_updates) < 1 or int(layers) < 1:
+            raise ValueError("sgs_gist_refresh_updates and sgs_gist_layers must be at least 1")
         self.table = TableEstimator(counts, target, prior_visits)
         self.counts, self.device = counts, counts.successes.device
         self.num_families, self.config_width = int(num_families), int(config_width)
-        self.capacity, self.tau, self.refresh_steps = int(buffer), float(tau), int(refresh_steps)
-        self.updates, self.min_episodes, self.batch_size = int(updates), int(min_episodes), int(batch_size)
+        self.steps_per_update = int(steps_per_update)
+        self.capacity, self.tau, self.refresh_updates = int(buffer), float(tau), int(refresh_updates)
+        self.grad_steps, self.warmup_updates, self.batch_size = int(grad_steps), int(warmup_updates), int(batch_size)
         self.learning_rate, self.members, self.hidden = float(learning_rate), int(members), int(hidden)
-        self.chunk_states = int(chunk_states)
+        self.layers, self.kernel_eps, self.chunk_states = int(layers), float(eps), int(chunk_states)
         with torch.inference_mode(False):  # resets run inside the rollout's inference mode; training cannot
             self.generator = torch.Generator(device=self.device).manual_seed(int(seed))
             self.buffer_cells = torch.zeros(self.capacity, dtype=torch.long, device=self.device)
@@ -195,8 +224,10 @@ class GistEstimator:
             self.buffer_stamps = torch.zeros(self.capacity, dtype=torch.long, device=self.device)
             self.train_loss = torch.zeros((), device=self.device)
         self.episodes = 0  # finished episodes received so far; the ring buffer holds the last ``capacity``
-        self.refreshes = 0
-        self._next_refresh: int | None = None
+        self.refreshes = 0  # refreshes that trained
+        self.env_steps = 0  # environment steps of the whole run, across resumes
+        self.last_refresh_update = 0
+        self.active = False  # True once the ensemble's prediction drives the sampler
         self._last_step = 0
         self._mean: torch.Tensor | None = None  # cached prediction; None until the ensemble has trained
         self._std: torch.Tensor | None = None
@@ -219,9 +250,10 @@ class GistEstimator:
             if self.num_states * self.num_configs != self.counts.visits.numel():
                 raise RuntimeError("The reset bank and the vision configs do not span the sampler's cells")
             self.descriptor_width = self.state_features.shape[1] + self.config_features.shape[1]
-            sizes = [(self.descriptor_width, self.hidden), (self.hidden, self.hidden), (self.hidden, 1)]
+            widths = [self.descriptor_width] + [self.hidden] * self.layers + [1]
             self.params = []
-            for fan_in, fan_out in sizes:  # weight (members, in, out) and bias (members, 1, out) of each layer
+            for fan_in, fan_out in zip(widths[:-1], widths[1:]):
+                # weight (members, in, out) and bias (members, 1, out) of each layer
                 for shape in ((self.members, fan_in, fan_out), (self.members, 1, fan_out)):
                     values = torch.rand(shape, generator=self.generator, device=self.device) * 2.0 - 1.0
                     self.params.append((values * fan_in**-0.5).requires_grad_())
@@ -229,98 +261,122 @@ class GistEstimator:
         print(
             f"SGS_GIST_DESCRIPTOR width={self.descriptor_width} state={standardised.shape[1]}"
             f" family={family.shape[1]} keypoint={keypoint.shape[1]} config={self.config_width}"
-            f" members={self.members} hidden={self.hidden}",
+            f" members={self.members} hidden={self.layers}x{self.hidden}"
+            f" steps_per_update={self.steps_per_update} refresh_updates={self.refresh_updates}"
+            f" warmup_updates={self.warmup_updates} tau={self.tau:g} buffer={self.capacity}",
             flush=True,
         )
 
+    def _head(self, hidden: torch.Tensor) -> torch.Tensor:
+        """Logits ``(members, n)`` from the first layer's pre-activation ``(members, n, hidden)``."""
+        hidden = F.relu(hidden)
+        for weight, bias in zip(self.params[2:-2:2], self.params[3:-2:2]):
+            hidden = F.relu(hidden @ weight + bias)
+        return (hidden @ self.params[-2] + self.params[-1]).squeeze(-1)
+
     def _logits(self, slots: torch.Tensor, configs: torch.Tensor) -> torch.Tensor:
-        """``(members, n)`` logits of the cells (``slots[i]``, ``configs[i]``)."""
-        w1, b1, w2, b2, w3, b3 = self.params
+        """``(members, n)`` logits of the cells (``slots``, ``configs``), each ``(n,)`` or one row per member."""
+        w1, b1 = self.params[:2]
         split = self.state_features.shape[1]
-        hidden = F.silu(self.state_features[slots] @ w1[:, :split] + self.config_features[configs] @ w1[:, split:] + b1)
-        return (F.silu(hidden @ w2 + b2) @ w3 + b3).squeeze(-1)
+        return self._head(
+            self.state_features[slots] @ w1[:, :split] + self.config_features[configs] @ w1[:, split:] + b1
+        )
 
     @torch.no_grad()
     def predict_all(self) -> tuple[torch.Tensor, torch.Tensor]:
         """``(cells,)`` mean and standard deviation over members of every cell's success probability, unclamped."""
-        w1, b1, w2, b2, w3, b3 = self.params
+        w1, b1 = self.params[:2]
         split = self.state_features.shape[1]
         from_state = self.state_features @ w1[:, :split]  # (members, states, hidden)
         from_config = self.config_features @ w1[:, split:] + b1  # (members, configs, hidden)
         mean = torch.empty(self.num_states, self.num_configs, device=self.device)
         std = torch.empty_like(mean)
         for start in range(0, self.num_states, self.chunk_states):
-            hidden = F.silu(from_state[:, start : start + self.chunk_states, None] + from_config[:, None])
-            hidden = F.silu(hidden.flatten(1, 2) @ w2 + b2)
-            probs = torch.sigmoid(hidden @ w3 + b3).view(self.members, -1, self.num_configs)
+            hidden = from_state[:, start : start + self.chunk_states, None] + from_config[:, None]
+            probs = torch.sigmoid(self._head(hidden.flatten(1, 2))).view(self.members, -1, self.num_configs)
             mean[start : start + self.chunk_states] = probs.mean(0)
             std[start : start + self.chunk_states] = probs.std(0) if self.members > 1 else 0.0
         return mean.flatten(), std.flatten()
 
     def _cache(self) -> None:
         mean, self._std = self.predict_all()
-        self._mean = mean.clamp(PREDICTION_FLOOR, 1.0 - PREDICTION_FLOOR)
+        self._mean = mean.clamp(GIST_PREDICTION_FLOOR, 1.0 - GIST_PREDICTION_FLOOR)
+
+    @property
+    def ppo_update(self) -> int:
+        """Index of the PPO update whose rollout the latest counted environment step belongs to."""
+        return max(self.env_steps - 1, 0) // self.steps_per_update
+
+    @property
+    def uniform_sampling(self) -> bool:
+        """True during warm-up: the sampler draws cells uniformly."""
+        return not self.active
 
     def update(self, cells: torch.Tensor, outcomes: torch.Tensor) -> None:
-        """Append finished episodes to the ring buffer, stamped with the current refresh count."""
+        """Append finished episodes to the ring buffer, stamped with the current PPO update."""
         cells, outcomes = cells[-self.capacity :], outcomes[-self.capacity :]
         index = (self.episodes + torch.arange(len(cells), device=self.device)) % self.capacity
         self.buffer_cells[index] = cells.to(self.device)
         self.buffer_outcomes[index] = outcomes.to(self.buffer_outcomes)
-        self.buffer_stamps[index] = self.refreshes
+        self.buffer_stamps[index] = self.ppo_update
         self.episodes += len(cells)
 
     @property
     def buffer_fill(self) -> int:
         return min(self.episodes, self.capacity)
 
-    def advance(self, step: int) -> bool:
-        """Refresh when ``refresh_steps`` environment steps have passed since the last one; True if it trained."""
-        if self._next_refresh is None or step < self._last_step:  # first call, or the step count restarted
-            self._next_refresh = step + self.refresh_steps
+    def sync(self, step: int) -> None:
+        """Count the environment steps up to ``step``; a step count below the last one has restarted from zero."""
+        self.env_steps += step - self._last_step if step >= self._last_step else step
         self._last_step = step
-        if step < self._next_refresh:
+
+    def advance(self, step: int) -> bool:
+        """Refresh at the first call in every ``refresh_updates``-th PPO update; True if it trained."""
+        self.sync(step)
+        update = self.ppo_update
+        if update // self.refresh_updates <= self.last_refresh_update // self.refresh_updates:
             return False
-        self._next_refresh = step + self.refresh_steps
+        self.last_refresh_update = update
         return self.refresh()
 
     def refresh(self) -> bool:
-        """Train on the buffer and recompute the cached prediction; a no-op count before ``min_episodes``."""
-        fill = self.buffer_fill
-        if fill < self.min_episodes:
-            self.refreshes += 1
+        """Train on the buffer and recompute the cached prediction; nothing to do while the buffer is empty."""
+        fill, update = self.buffer_fill, self.ppo_update
+        if fill == 0:
             return False
         with torch.inference_mode(False), torch.enable_grad():
-            age = (self.refreshes - self.buffer_stamps[:fill]).float()
-            batch = min(self.batch_size, fill)
-            index = torch.multinomial(
-                torch.exp(-age / self.tau), self.updates * batch, replacement=True, generator=self.generator
-            ).view(self.updates, batch)
-            bootstrap = torch.poisson(
-                torch.ones(self.updates, self.members, batch, device=self.device), generator=self.generator
+            # One uniform minibatch per member and gradient step.
+            index = torch.randint(
+                fill, (self.grad_steps, self.members, self.batch_size), generator=self.generator, device=self.device
             )
             losses = []
-            for rows, weights in zip(index, bootstrap):
+            for rows in index:
                 cells, outcomes = self.buffer_cells[rows], self.buffer_outcomes[rows]
+                age = (update - self.buffer_stamps[rows]).float()
+                # exp(-age / tau) up to a factor per minibatch, which the normalisation removes; this form cannot
+                # underflow to an all-zero minibatch.
+                weights = torch.exp(-(age - age.min(dim=1, keepdim=True).values) / self.tau)
                 slots = torch.div(cells, self.num_configs, rounding_mode="floor")
                 logits = self._logits(slots, cells % self.num_configs)
-                loss = F.binary_cross_entropy_with_logits(logits, outcomes.expand_as(logits), reduction="none")
-                loss = (weights * loss).sum(1) / weights.sum(1).clamp_min(1.0)  # one loss per member
+                loss = F.binary_cross_entropy_with_logits(logits, outcomes, reduction="none")
+                loss = (weights * loss).sum(1) / weights.sum(1)  # one loss per member
                 self.optimizer.zero_grad(set_to_none=True)
                 loss.sum().backward()
                 self.optimizer.step()
                 losses.append(loss.detach().mean())
-            self.train_loss = torch.stack(losses).mean()
+            if losses:
+                self.train_loss = torch.stack(losses).mean()
             self._cache()
         self.refreshes += 1
+        self.active = self.active or update >= self.warmup_updates
         return True
 
     def group_rate(self) -> torch.Tensor:
         return self.table.group_rate()
 
     def predict(self) -> torch.Tensor:
-        """``(cells,)`` cached ensemble prediction, or the table estimate while the ensemble has not trained."""
-        return self.table.predict() if self._mean is None else self._mean
+        """``(cells,)`` cached ensemble prediction, or the table estimate during warm-up."""
+        return self._mean if self.active else self.table.predict()
 
     @property
     def member_std(self) -> torch.Tensor | None:
@@ -328,11 +384,13 @@ class GistEstimator:
         return self._std
 
     def log_values(self) -> dict[str, torch.Tensor]:
-        std = self._std.mean() if self._std is not None else torch.zeros((), device=self.device)
+        """Training loss, buffer fill and two summaries of the ensemble's own prediction (zero before it trains)."""
+        zero = torch.zeros((), device=self.device)
         return {
             "SGS/gist_train_loss": self.train_loss,
-            "SGS/gist_ensemble_std_mean": std,
+            "SGS/gist_ensemble_std_mean": self._std.mean() if self._std is not None else zero,
             "SGS/gist_buffer_fill": torch.tensor(float(self.buffer_fill), device=self.device),
+            "SGS/gist_frac_pred_below_3pct": (self._mean < 0.03).float().mean() if self._mean is not None else zero,
         }
 
     def state_dict(self) -> dict:
@@ -351,6 +409,10 @@ class GistEstimator:
             "buffer_stamps": self.buffer_stamps[:fill].cpu().clone(),
             "episodes": self.episodes,
             "refreshes": self.refreshes,
+            "env_steps": self.env_steps,
+            "steps_per_update": self.steps_per_update,
+            "last_refresh_update": self.last_refresh_update,
+            "active": self.active,
             "trained": self._mean is not None,
             "train_loss": float(self.train_loss),
         }
@@ -361,9 +423,16 @@ class GistEstimator:
             raise RuntimeError("The gist estimator restores only after the reset bank is bound")
         if not state or "params" not in state:
             raise RuntimeError("The checkpoint holds no gist estimator state")
+        if "env_steps" not in state:
+            raise RuntimeError("The checkpoint's gist estimator predates the PPO-update clock and cannot be resumed")
         shapes, expected = [tuple(p.shape) for p in state["params"]], [tuple(p.shape) for p in self.params]
         if shapes != expected:
             raise RuntimeError(f"Saved gist ensemble has parameter shapes {shapes}, expected {expected}")
+        if int(state["steps_per_update"]) != self.steps_per_update:
+            raise RuntimeError(
+                f"Saved gist estimator counted {state['steps_per_update']} environment steps per PPO update, this"
+                f" run counts {self.steps_per_update}"
+            )
         fill = len(state["buffer_cells"])
         if fill > self.capacity or fill != min(state["episodes"], self.capacity):
             raise RuntimeError(f"Saved gist buffer holds {fill} episodes, which does not fit capacity {self.capacity}")
@@ -379,7 +448,9 @@ class GistEstimator:
                 getattr(self, name)[:fill] = state[name].to(getattr(self, name))
             self.train_loss = torch.tensor(state["train_loss"], device=self.device)
             self.episodes, self.refreshes = int(state["episodes"]), int(state["refreshes"])
-            self._next_refresh = None
+            # The step count of this process (``_last_step``) stays: steps after the load add to the saved total.
+            self.env_steps, self.last_refresh_update = int(state["env_steps"]), int(state["last_refresh_update"])
+            self.active = bool(state["active"])
             self._mean = self._std = None
             if state["trained"]:
                 self._cache()
