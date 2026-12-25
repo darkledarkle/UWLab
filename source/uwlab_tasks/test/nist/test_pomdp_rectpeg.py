@@ -51,7 +51,7 @@ def test_pomdp_task_starts_the_closed_families_at_the_touch_angle_of_their_keypo
     from uwlab_tasks.manager_based.manipulation.nist.rectangular_peg_pomdp_env_cfg import GRASP_KEYPOINTS
 
     strategies = _strategies(NISTRectangularPeg16PomdpEnvCfg())
-    assert set(strategies) == {"start_assembled", "start_grasped", "start_random", "start_pickup"}
+    assert set(strategies) == {"start_assembled", "start_grasped", "start_in_air", "start_pickup"}
     # The drawn keypoint's step sets the fingers to that keypoint's touch angle: wide faces 0.699132, narrow 0.647103.
     assert [theta for _, theta in GRASP_KEYPOINTS.values()] == [0.699132, 0.647103]
     for family, func in (
@@ -85,7 +85,7 @@ def test_pomdp_task_has_one_grasp_keypoint_per_pair_of_faces():
     assert GRASP_KEYPOINT_SHARES == {
         "start_assembled": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
         "start_grasped": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
-        "start_random": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
+        "start_in_air": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
         "start_pickup": {"wide_faces": 1 / 2, "narrow_faces": 1 / 2},
     }
     # Finger angle [rad]: across the 10 mm thickness it is the end grasp's; across the 16 mm width it is more open.
@@ -118,22 +118,22 @@ def test_pomdp_task_uses_both_keypoints_for_the_four_gripped_families():
         GRASP_KEYPOINTS,
         HAND_SHIFT_RANGE,
         HAND_TOP_SIDE,
+        IN_AIR_PEG_RANGE,
         MAX_GRASP_ANGLE,
         MAX_HAND_TILT,
-        RANDOM_PEG_RANGE,
     )
 
     strategies = _strategies(NISTRectangularPeg16PomdpEnvCfg())
     end = RECTANGULAR_PEG_16MM.grasp_offset
     # One in-air family spans the published in-air heights and the low starts. The hand stays near upright and the
     # peg pivots in it up to the pickup grip's 90 degrees.
-    tilts = {"start_random": MAX_HAND_TILT}
+    tilts = {"start_in_air": MAX_HAND_TILT}
     assert [round(math.degrees(t), 6) for t in tilts.values()] == [30.0]
-    assert RANDOM_PEG_RANGE["z"] == (0.015, 0.30)
-    assert strategies["start_random"][0].params["pose_range"] == RANDOM_PEG_RANGE
+    assert IN_AIR_PEG_RANGE["z"] == (0.015, 0.30)
+    assert strategies["start_in_air"][0].params["pose_range"] == IN_AIR_PEG_RANGE
     assert round(math.degrees(MAX_GRASP_ANGLE), 6) == 90.0
     assert HAND_SHIFT_RANGE == {"x": (-0.005, 0.005), "z": (-0.005, 0.005)}
-    for family in ("start_random",):
+    for family in ("start_in_air",):
         hand = strategies[family][-1]  # the last step: it sets the fingers itself, to the drawn keypoint's angle
         assert hand.func is mdp.reset_ee_pose_on_grasp_keypoint
         assert hand.params["keypoints"] == tuple(GRASP_KEYPOINTS.values())
