@@ -965,6 +965,7 @@ class reset_accumulator(ManagerTermBase):
             prior_visits=float(cfg.params.get("sgs_prior_visits", 0.0)),
             group_horizon=int(cfg.params.get("sgs_group_horizon", 1000)),
             estimator=cfg.params.get("sgs_estimator", "table"),
+            allow_estimator_switch=bool(cfg.params.get("sgs_allow_estimator_switch", False)),
             estimator_options={
                 "seed": int(getattr(env.cfg, "seed", None) or 0),
                 **{k[len("sgs_gist_") :]: v for k, v in cfg.params.items() if k.startswith("sgs_gist_")},
@@ -1001,8 +1002,25 @@ class reset_accumulator(ManagerTermBase):
         group_horizon: int = 1000,
         estimator: str = "table",
         estimator_options: dict | None = None,
+        allow_estimator_switch: bool = False,
     ) -> None:
-        """Build the cell table: ``buffer_size`` bank states times the enabled vision configs ``config_ids``."""
+        """Build the cell table: ``buffer_size`` bank states times the enabled vision configs ``config_ids``.
+
+        Two of the ``sgs_gist_*`` options belong to the sampler and not to the estimator: ``uniform_floor``, the
+        share of the GIST kernel's draws replaced by uniform draws over all cells, and ``target``, the GIST kernel's
+        target success (None: ``sgs_target``). Neither touches the table estimator's sampling.
+        """
+        estimator_options = dict(estimator_options or {})
+        self.sgs_gist_uniform_floor = float(estimator_options.pop("uniform_floor", 0.0) or 0.0)
+        if not 0.0 <= self.sgs_gist_uniform_floor < 1.0:
+            raise ValueError(f"sgs_gist_uniform_floor must be in [0, 1), got {self.sgs_gist_uniform_floor}")
+        gist_target = estimator_options.pop("target", None)
+        self.sgs_gist_target: float | None = None if gist_target is None else float(gist_target)
+        if self.sgs_gist_target is not None and not 0.0 <= self.sgs_gist_target <= 1.0:
+            raise ValueError(f"sgs_gist_target must be in [0, 1], got {self.sgs_gist_target}")
+        # Opt-in: a checkpoint written with the table estimator may resume with the gist estimator.
+        self.sgs_allow_estimator_switch = bool(allow_estimator_switch)
+        self.estimator_switch: str | None = None  # "table->gist" once such a checkpoint has been loaded
         if config_ids is not None and not config_ids:
             raise ValueError("The vision degradation enables no config")
         self.config_names: list[str] = [] if config_ids is None else [CONFIGS[i] for i in config_ids]
@@ -1020,7 +1038,7 @@ class reset_accumulator(ManagerTermBase):
             prior_visits,
             num_families=len(self.names),
             config_width=len(CONFIGS),
-            **(estimator_options or {}),
+            **estimator_options,
         )
         # Scores whichever estimator runs on the last ~2000 episodes, each before the estimator learns from it.
         self.score = PrequentialScore(2000, device)
@@ -1084,21 +1102,37 @@ class reset_accumulator(ManagerTermBase):
         """Restore :meth:`sgs_state_dict`. Returns what does not fit, leaving the table untouched, or None.
 
         Raises when the checkpoint was written with another estimator or its estimator state does not fit: a run
-        must not continue with an estimator that silently starts empty.
+        must not continue with an estimator that silently starts empty. The one exception is opt-in
+        (``sgs_allow_estimator_switch``): a ``table`` checkpoint loads into a ``gist`` run. The counts are restored
+        and the gist estimator starts from nothing at the load, so its uniform warm-up of ``warmup_updates`` PPO
+        updates runs from the resume point; :attr:`estimator_switch` then reads ``"table->gist"``.
         """
         if not isinstance(state, dict) or "counts" not in state:
             return "not a cell table"
         saved = state.get("estimator", "table")
-        if saved != self.sgs_estimator_name:
+        switch = saved != self.sgs_estimator_name
+        if switch and not (self.sgs_allow_estimator_switch and (saved, self.sgs_estimator_name) == ("table", "gist")):
+            hint = (
+                " Only a table checkpoint resumed with gist can switch."
+                if self.sgs_allow_estimator_switch
+                else " Resume with the same estimator."
+            )
             raise RuntimeError(
                 f"The checkpoint's reset sampler used sgs_estimator={saved!r}; this run uses"
-                f" {self.sgs_estimator_name!r}. Resume with the same estimator."
+                f" {self.sgs_estimator_name!r}.{hint}"
             )
         if state.get("configs") != list(self.config_names):
             return f"saved vision configs {state.get('configs')} differ from {list(self.config_names)}"
+        if switch and self.estimator.refreshes:
+            raise RuntimeError("The gist estimator has already trained; switch estimators before training starts")
         problem = self.counts.load_state_dict(state["counts"])
         if problem is None:
-            self.estimator.load_state_dict(state.get("estimator_state", {}))
+            if switch:
+                env = getattr(self, "_env", None)
+                self.estimator.restart(int(getattr(env, "common_step_counter", self.estimator._last_step)))
+                self.estimator_switch = f"{saved}->{self.sgs_estimator_name}"
+            else:
+                self.estimator.load_state_dict(state.get("estimator_state", {}))
             self._estimate = None
         return problem
 
@@ -1246,6 +1280,9 @@ class reset_accumulator(ManagerTermBase):
         sgs_gist_hidden: int = 256,
         sgs_gist_layers: int = 3,
         sgs_gist_eps: float = 1e-8,
+        sgs_gist_uniform_floor: float = 0.0,
+        sgs_gist_target: float | None = None,
+        sgs_allow_estimator_switch: bool = False,
         sgs_vision_term: str | None = None,
         monitor_history_len: int = 100,
         success_term: str = "success",
@@ -1302,10 +1339,13 @@ class reset_accumulator(ManagerTermBase):
             probs = self._uniform_probs
         elif self.estimator.kernel_eps is None:
             probs = beta_sampling_probs(self.success_rate, sgs_target, sgs_kappa, sgs_temperature, self.sgs_eps)
-        else:  # the learned estimator samples with the GIST kernel and its own eps
-            probs = gist_sampling_probs(
-                self.success_rate, sgs_target, sgs_kappa, sgs_temperature, self.estimator.kernel_eps
-            )
+        else:  # the learned estimator samples with the GIST kernel, its own eps and optionally its own target
+            target = sgs_target if self.sgs_gist_target is None else self.sgs_gist_target
+            eps = self.estimator.kernel_eps
+            probs = gist_sampling_probs(self.success_rate, target, sgs_kappa, sgs_temperature, eps)
+            if self.sgs_gist_uniform_floor > 0.0:  # every cell keeps at least floor / num_cells
+                floor = self.sgs_gist_uniform_floor
+                probs = (1.0 - floor) * probs + floor / self.num_cells
         self.last_sampling_probs = probs
 
         # Log per-family, per-config and per-group aggregates.

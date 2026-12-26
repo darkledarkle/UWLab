@@ -75,8 +75,14 @@ def _restore_curriculum_state(env, state: dict, path: str | os.PathLike | None =
         problem = "no table saved for this rank" if table is None else reset.load_sgs_state_dict(table)
         if problem:
             print(f"WARNING: SGS TABLE NOT RESTORED for rank {rank} ({problem}); the sampler starts empty", flush=True)
+            if table is None and "sgs_cells" in state:
+                # A resume on more ranks than the checkpoint's run had: the extra ranks have nothing to restore.
+                print(f"SGS_NO_SAVED_STATE rank={rank}; starting empty", flush=True)
         else:
-            print(f"SGS_TABLE_RESTORED rank={rank} cells_visited={int((table['counts']['visits'] > 0).sum())}")
+            if getattr(reset, "estimator_switch", None):  # opt-in: counts restored, the new estimator starts fresh
+                print(f"SGS_ESTIMATOR_SWITCHED {reset.estimator_switch} rank={rank}", flush=True)
+            cells_visited = int((table["counts"]["visits"] > 0).sum())
+            print(f"SGS_TABLE_RESTORED rank={rank} cells_visited={cells_visited}", flush=True)
 
 
 class AtomicOnPolicyRunner(OnPolicyRunner):

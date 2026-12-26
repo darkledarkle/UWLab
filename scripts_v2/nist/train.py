@@ -33,6 +33,14 @@ parser.add_argument("--buffer_size", type=int, default=32768)
 parser.add_argument(
     "--sgs_estimator", choices=("table", "gist"), help="Reset sampler's success estimator (default: the task's)"
 )
+parser.add_argument(
+    "--sgs_allow_estimator_switch",
+    action="store_true",
+    help=(
+        "Let --resume load a checkpoint written with the table estimator into a gist run: the per-cell counts are"
+        " restored and the gist estimator starts fresh, with its uniform warm-up"
+    ),
+)
 parser.add_argument("--reset_bank", type=Path)
 parser.add_argument("--collect_only", action="store_true")
 parser.add_argument("--resume", type=Path, help="Checkpoint with actor, critic, optimizer and iteration")
@@ -81,13 +89,22 @@ def main(cfg):
         agent_cfg = load_cfg_from_registry(args.task, "rsl_rl_cfg_entry_point")
         params["sgs_gist_steps_per_update"] = agent_cfg.num_steps_per_env
         print(f"SGS_GIST_STEPS_PER_UPDATE={agent_cfg.num_steps_per_env}", flush=True)
-    # Smoke tests only: JSON of ``sgs_gist_*`` sampler parameters, e.g. '{"sgs_gist_warmup_updates": 2}'.
+    if args.sgs_allow_estimator_switch:
+        params["sgs_allow_estimator_switch"] = True
+    # JSON of ``sgs_gist_*`` sampler parameters, e.g. '{"sgs_gist_target": 0.5, "sgs_gist_uniform_floor": 0.1}'.
     if overrides := json.loads(os.environ.get("UWLAB_SGS_GIST_OVERRIDES", "{}")):
         if unknown := [key for key in overrides if not key.startswith("sgs_gist_")]:
             raise ValueError(f"UWLAB_SGS_GIST_OVERRIDES accepts only sgs_gist_* keys, not {unknown}")
         params.update(overrides)
         print(f"SGS_GIST_OVERRIDES {json.dumps(overrides)}", flush=True)
     print(f"SGS_ESTIMATOR={params.get('sgs_estimator', 'table')}", flush=True)
+    if params.get("sgs_estimator", "table") == "gist":
+        # What the gist kernel samples with; neither changes the table estimator's sampling.
+        gist_target = params.get("sgs_gist_target")
+        print(f"SGS_GIST_TARGET={float(params.get('sgs_target', 0.5) if gist_target is None else gist_target)}")
+        print(f"SGS_GIST_UNIFORM_FLOOR={float(params.get('sgs_gist_uniform_floor', 0.0))}", flush=True)
+    if params.get("sgs_allow_estimator_switch"):
+        print("SGS_ALLOW_ESTIMATOR_SWITCH=true", flush=True)
     args.output.mkdir(parents=True, exist_ok=True)
     if not args.collect_only and not args.resume and any(args.output.glob("model_*.pt")):
         raise FileExistsError(f"Training output already contains checkpoints: {args.output}")

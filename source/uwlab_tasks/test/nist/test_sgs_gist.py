@@ -599,3 +599,217 @@ def test_table_estimator_is_unchanged_by_the_shared_interface():
     assert table.sync(5) is None and table.kernel_eps is None and table.uniform_sampling is False
     table.load_state_dict({})
     torch.testing.assert_close(table.predict(), torch.full((8,), TARGET))
+
+
+def _run_past_warm_up(term, steps: int = 18, seed: int = 5, **params):
+    """Steps of the ``OPTIONS`` clock: updates 0 to 3 are warm-up, the kernel samples from update 4 (step 13)."""
+    env, generator = _env(16), torch.Generator().manual_seed(seed)
+    truth = torch.linspace(0.02, 0.98, term.num_cells)
+    torch.manual_seed(seed)  # the cells are drawn from the global stream
+    history = []
+    for _ in range(steps):
+        _step(term, env, truth, generator, **params)
+        history.append((term.estimator.uniform_sampling, term.last_sampling_probs.clone()))
+    return env, history
+
+
+def test_uniform_floor_mixes_the_gist_kernel_with_uniform_draws():
+    floor, params = 0.1, {"sgs_target": TARGET, "sgs_kappa": 5.0, "sgs_temperature": 2.0}
+    term = _sampler("gist", seed=1, uniform_floor=floor, **OPTIONS)
+    assert term.sgs_gist_uniform_floor == floor and not hasattr(term.estimator, "uniform_floor")
+    env, history = _run_past_warm_up(term, **params)
+    uniform = torch.full((term.num_cells,), 1.0 / term.num_cells)
+    assert [warm for warm, _ in history] == [True] * 12 + [False] * 6
+    for warm, probs in history[:12]:  # the warm-up is plain uniform: the floor only acts on the kernel
+        assert torch.equal(probs, uniform)
+    kernel = events.gist_sampling_probs(term.estimator._mean, TARGET, 5.0, 2.0, 1e-8)
+    assert torch.equal(term.last_sampling_probs, (1.0 - floor) * kernel + floor / term.num_cells)
+    # A sharp prediction, where the kernel alone starves the cells far from the target.
+    term.estimator.refresh = lambda: False
+    term.estimator._mean = torch.linspace(1e-4, 1.0 - 1e-4, term.num_cells)
+    term._estimate = None
+    _step(term, env, torch.full((term.num_cells,), 0.5), torch.Generator().manual_seed(0), **params)
+    kernel = events.gist_sampling_probs(term.estimator._mean, TARGET, 5.0, 2.0, 1e-8)
+    probs = term.last_sampling_probs
+    assert torch.equal(probs, (1.0 - floor) * kernel + floor / term.num_cells)
+    assert probs.sum() == pytest.approx(1.0, abs=1e-6)
+    assert probs.min() >= floor / term.num_cells * (1.0 - 1e-6) and kernel.min() < 0.01 * floor / term.num_cells
+    assert probs.argmax() == kernel.argmax()
+    # The logged effective number of cells is that of the distribution the cells were drawn from.
+    effective = float(env.extras["log"]["SGS/sampling_effective_cells"])
+    assert effective == pytest.approx(float(torch.exp(-torch.xlogy(probs, probs).sum())), rel=1e-6)
+    assert effective > float(torch.exp(-torch.xlogy(kernel, kernel).sum()))
+
+    # A floor of zero, given or not, is the kernel itself at every step.
+    plain = _run_past_warm_up(_sampler("gist", seed=1, **OPTIONS), **params)[1]
+    zero_term = _sampler("gist", seed=1, uniform_floor=0.0, **OPTIONS)
+    zero = _run_past_warm_up(zero_term, **params)[1]
+    assert all(torch.equal(a[1], b[1]) for a, b in zip(plain, zero))
+    assert torch.equal(
+        zero_term.last_sampling_probs, events.gist_sampling_probs(zero_term.estimator._mean, TARGET, 5.0, 2.0, 1e-8)
+    )
+    assert not torch.equal(plain[-1][1], history[-1][1])
+    for bad in (1.0, -0.1, 1.5):
+        with pytest.raises(ValueError, match="sgs_gist_uniform_floor"):
+            _sampler("gist", uniform_floor=bad, **OPTIONS)
+
+
+def test_gist_target_moves_only_the_gist_kernel():
+    params = {"sgs_target": TARGET, "sgs_kappa": 5.0, "sgs_temperature": 2.0}
+    term = _sampler("gist", seed=1, target=0.5, **OPTIONS)
+    assert term.sgs_gist_target == 0.5 and term.sgs_target == TARGET
+    assert term.estimator.table.target == TARGET  # the prior of unvisited groups stays at sgs_target
+    _run_past_warm_up(term, **params)
+    mean = term.estimator._mean
+    assert torch.equal(term.last_sampling_probs, events.gist_sampling_probs(mean, 0.5, 5.0, 2.0, 1e-8))
+    assert not torch.equal(term.last_sampling_probs, events.gist_sampling_probs(mean, TARGET, 5.0, 2.0, 1e-8))
+    # Unset, the gist kernel uses sgs_target.
+    default = _sampler("gist", seed=1, **OPTIONS)
+    assert default.sgs_gist_target is None
+    _run_past_warm_up(default, **params)
+    expected = events.gist_sampling_probs(default.estimator._mean, TARGET, 5.0, 2.0, 1e-8)
+    assert torch.equal(default.last_sampling_probs, expected)
+    with pytest.raises(ValueError, match="sgs_gist_target"):
+        _sampler("gist", target=1.5, **OPTIONS)
+
+
+def test_table_arm_ignores_the_gist_floor_and_target():
+    # The table estimator with both gist options set samples bit for bit as on origin/pr51-base, and as without them.
+    with_options = _sampler("table", uniform_floor=0.5, target=0.2)
+    without = _sampler("table")
+    assert with_options.estimator.target == TARGET
+    env_a, env_b = _env(16), _env(16)
+    generators = [torch.Generator().manual_seed(3), torch.Generator().manual_seed(3)]
+    truth = torch.linspace(0.0, 1.0, without.num_cells)
+    for step in range(40):
+        for term, env, generator in ((with_options, env_a, generators[0]), (without, env_b, generators[1])):
+            torch.manual_seed(step)
+            _step(term, env, truth, generator, sgs_target=TARGET, sgs_kappa=5.0, sgs_temperature=2.0)
+        assert torch.equal(with_options.last_sampling_probs, without.last_sampling_probs)
+        assert torch.equal(with_options.last_sampling_probs, _old_table_probs(with_options, 5.0))
+    assert not torch.allclose(without.last_sampling_probs, without._uniform_probs)
+
+
+@pytest.mark.parametrize("steps_before_load", [0, 5])
+def test_switch_from_a_table_checkpoint_to_gist_is_opt_in_and_warms_up_from_the_resume(
+    monkeypatch, tmp_path, capsys, _plain_checkpoints, steps_before_load
+):
+    path = tmp_path / "model_700.pt"
+    table = {rank: _trained("table", seed=rank, steps=40)[0] for rank in (0, 1)}
+    monkeypatch.setenv("RANK", "0")
+    _runner(table[0]).save(str(path))
+    monkeypatch.setenv("RANK", "1")
+    _runner(table[1])._save_rank_table(str(path))
+    truth = torch.linspace(0.1, 0.9, table[0].num_cells)
+    for rank in (0, 1):
+        monkeypatch.setenv("RANK", str(rank))
+        saved = table[rank]
+        # Without the opt-in the load still raises and changes nothing.
+        refused = _sampler("gist", seed=9, **OPTIONS)
+        refused._bind(_env(16))
+        with pytest.raises(RuntimeError, match="sgs_estimator='table'; this run uses 'gist'"):
+            _runner(refused).load(str(path))
+        assert refused.counts.visits.sum() == 0 and refused.estimator_switch is None
+
+        fresh = _sampler("gist", seed=9, **OPTIONS)
+        fresh.sgs_allow_estimator_switch = True
+        env, generator = _env(16), torch.Generator().manual_seed(rank)
+        fresh._env = env
+        fresh(env, torch.arange(16), None)  # the first reset of the new process, before the checkpoint loads
+        for _ in range(steps_before_load):  # the clock must restart at the load, wherever this process's steps are
+            _step(fresh, env, truth, generator)
+        capsys.readouterr()
+        _runner(fresh).load(str(path))
+        out = capsys.readouterr().out
+        assert f"SGS_ESTIMATOR_SWITCHED table->gist rank={rank}" in out and f"SGS_TABLE_RESTORED rank={rank}" in out
+        assert fresh.estimator_switch == "table->gist"
+        # The counts are the checkpoint's; the estimator is new: no model, an empty buffer and update 0.
+        for name, value in saved.counts.state_dict().items():
+            assert torch.equal(getattr(fresh.counts, name), value)
+        estimator = fresh.estimator
+        assert (estimator.episodes, estimator.buffer_fill, estimator.refreshes) == (0, 0, 0)
+        assert (estimator.env_steps, estimator.ppo_update, estimator.last_refresh_update) == (0, 0, 0)
+        assert estimator.member_std is None and estimator.uniform_sampling and not estimator.active
+        # During the warm-up the estimate (which the gravity curriculum reads) is the restored table's.
+        assert torch.equal(fresh.success_rate, saved.success_rate)
+
+        # OPTIONS: 3 steps an update, a refresh every 2 updates, a warm-up of 4 updates. From the resume point the
+        # draws are uniform for exactly 4 updates (12 steps), with refreshes at updates 2, 4, 6 and 8 after it.
+        refreshes, trained = [], estimator.refresh
+        estimator.refresh = lambda: (refreshes.append(estimator.ppo_update), trained())[1]
+        uniform = []
+        for step in range(1, 28):
+            _step(fresh, env, truth, generator, sgs_target=TARGET, sgs_kappa=5.0)
+            assert estimator.env_steps == step and estimator.ppo_update == (step - 1) // 3
+            uniform.append(estimator.uniform_sampling)
+            assert torch.equal(fresh.last_sampling_probs, fresh._uniform_probs) == (step <= 12)
+        assert uniform == [True] * 12 + [False] * 15
+        assert refreshes == [2, 4, 6, 8] and estimator.refreshes == 4
+        assert estimator.episodes == 16 * 27 and int(estimator.buffer_stamps[:300].max()) == 8
+        assert env.common_step_counter == steps_before_load + 27
+
+        # The switched run checkpoints and resumes as an ordinary gist run, without the opt-in.
+        again_path = tmp_path / f"again_{rank}" / "model_727.pt"
+        again_path.parent.mkdir()
+        monkeypatch.setenv("RANK", "0")
+        _runner(fresh).save(str(again_path))
+        again = _sampler("gist", seed=4, **OPTIONS)
+        again(_env(16), torch.arange(16), None)
+        _runner(again).load(str(again_path))
+        assert again.estimator_switch is None and again.estimator.active
+        assert (again.estimator.env_steps, again.estimator.last_refresh_update) == (27, 8)
+        assert torch.equal(again.success_rate, fresh.success_rate)
+
+
+def test_switch_opt_in_covers_only_table_to_gist(tmp_path, _plain_checkpoints):
+    path = tmp_path / "model_7.pt"
+    _runner(_trained("gist", seed=0)[0]).save(str(path))
+    fresh = _sampler("table")
+    fresh.sgs_allow_estimator_switch = True
+    fresh._bind(_env(16))
+    with pytest.raises(RuntimeError, match="sgs_estimator='gist'; this run uses 'table'"):
+        _runner(fresh).load(str(path))
+    assert fresh.counts.visits.sum() == 0 and fresh.estimator_switch is None
+    # A gist estimator that has already trained cannot be switched under.
+    table_path = tmp_path / "table" / "model_7.pt"
+    table_path.parent.mkdir()
+    _runner(_trained("table", seed=0)[0]).save(str(table_path))
+    late = _trained("gist", seed=0)[0]
+    late.sgs_allow_estimator_switch = True
+    visits = late.counts.visits.clone()
+    with pytest.raises(RuntimeError, match="already trained"):
+        _runner(late).load(str(table_path))
+    assert torch.equal(late.counts.visits, visits) and late.estimator.active
+
+
+@pytest.mark.parametrize("estimator, switch", [("table", False), ("gist", True)])
+def test_rank_without_saved_state_starts_empty(monkeypatch, tmp_path, capsys, _plain_checkpoints, estimator, switch):
+    # A checkpoint of a 3-rank table run (rank 0 inside it, ranks 1 and 2 beside it) resumed on 5 ranks.
+    path = tmp_path / "model_700.pt"
+    for rank in (0, 1, 2):
+        monkeypatch.setenv("RANK", str(rank))
+        runner = _runner(_trained("table", seed=rank)[0])
+        runner.save(str(path)) if rank == 0 else runner._save_rank_table(str(path))
+    for rank in range(5):
+        monkeypatch.setenv("RANK", str(rank))
+        fresh = _sampler(estimator, **(OPTIONS if estimator == "gist" else {}))
+        fresh.sgs_allow_estimator_switch = switch
+        fresh(_env(16), torch.arange(16), None)
+        capsys.readouterr()
+        _runner(fresh).load(str(path))
+        out = capsys.readouterr().out
+        if rank < 3:
+            assert f"SGS_TABLE_RESTORED rank={rank}" in out and "SGS_NO_SAVED_STATE" not in out
+            assert (f"SGS_ESTIMATOR_SWITCHED table->gist rank={rank}" in out) == switch
+            assert fresh.counts.visits.sum() > 0
+        else:
+            assert f"SGS_NO_SAVED_STATE rank={rank}; starting empty" in out
+            assert "SGS_TABLE_RESTORED" not in out and "SGS_ESTIMATOR_SWITCHED" not in out
+            assert fresh.counts.visits.sum() == 0 and fresh.counts.group_visits.sum() == 0
+            assert fresh.estimator_switch is None
+            torch.testing.assert_close(fresh.success_rate, torch.full((fresh.num_cells,), TARGET))
+        if estimator == "gist":  # every rank, restored or not, starts the gist warm-up at update 0
+            assert fresh.estimator.uniform_sampling and fresh.estimator.ppo_update == 0
+            assert fresh.estimator.buffer_fill == 0
+            env, history = _run_past_warm_up(fresh)
+            assert [warm for warm, _ in history] == [True] * 12 + [False] * 6
