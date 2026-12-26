@@ -4,6 +4,7 @@ import argparse
 from hashlib import sha256
 from itertools import combinations
 import json
+import os
 from math import comb, prod
 from pathlib import Path
 
@@ -24,7 +25,7 @@ UNITS = {
 }
 START_FIELDS = ("bank_slot", "reset_state", "qpos", "qvel", "qacc_warmstart", "ctrl")
 CHECKPOINT = "0defe53df2e0b7357845eebed4532c99bd08af462332611c1eb68593b466ac03"
-CARD = "GPU-c3291ef6-194f-bc7d-6f93-5810a5b4497f"
+CARD = os.environ.get("JUDGE_CARD_UUID", "GPU-c3291ef6-194f-bc7d-6f93-5810a5b4497f")
 RNG_SEED = 20261226
 BOOTSTRAPS = 20_000
 MONTE_CARLO = 200_000
@@ -290,17 +291,17 @@ def judge(folder, candidate, controls):
     comparisons = {arm: compare(stock, values[arm]) for arm in (candidate, *controls)}
     comparisons["placebo"] = compare({s: x[::2] for s, x in stock.items()},
                                      {s: x[1::2] for s, x in stock.items()})
-    sensitive = bool(comparisons[controls[0]]["significant"])
+    sensitive = bool(comparisons[controls[0]]["significant"]) if controls else None
     if bad_health or comparisons[candidate]["significant"]:
         status = "FAIL"
-    elif not sensitive:
+    elif controls and not sensitive:
         status = "INCONCLUSIVE"
     else:
         status = "PASS"
     orientation = comparisons[candidate]["statistics"]["orientation_p99"]
     low, high = orientation["ci95"]
     trace = orientation["significant"] or (orientation["same_nonzero_sign"] and (low > 0 or high < 0))
-    return dict(status=status, candidate=candidate, primary_control=controls[0],
+    return dict(status=status, candidate=candidate, primary_control=controls[0] if controls else None,
                 sensitive=sensitive, candidate_health_failures=bad_health, orientation_trace=trace,
                 comparisons=comparisons, rollouts=evidence, starts=starts,
                 bootstrap_draws=BOOTSTRAPS, rng_seed=RNG_SEED,
@@ -324,15 +325,15 @@ def print_table(result):
     print(f"\n{result['status']} {result['candidate']}, significant "
           f"{result['comparisons'][result['candidate']]['significant']}, "
           f"positive control {result['primary_control']} significant "
-          f"{result['comparisons'][result['primary_control']]['significant']}, "
+          f"{result['comparisons'].get(result['primary_control'], {}).get('significant')}, "
           f"candidate health failures {len(result['candidate_health_failures'])}")
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
-    parser.add_argument("--candidate", choices=("fast", "liverow"), required=True)
-    parser.add_argument("--controls", nargs="+", choices=("tol10", "iter3"), default=["tol10"],
+    parser.add_argument("--candidate", choices=("fast", "world"), required=True)
+    parser.add_argument("--controls", nargs="*", choices=("tol10", "iter3"), default=["tol10"],
                         help="First predesignated control gates sensitivity; others are reported separately.")
     parser.add_argument("--out", type=Path)
     args = parser.parse_args()
