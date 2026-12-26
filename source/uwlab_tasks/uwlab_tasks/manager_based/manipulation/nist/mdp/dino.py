@@ -21,6 +21,26 @@ if TYPE_CHECKING:
 DINO_DIR = os.environ.get("UWLAB_DINO_DIR", os.path.expanduser("~/.cache/uwlab/dinov3"))
 """Folder holding one sub-folder per timm model tag, each with ``model.safetensors``."""
 
+CONV_BACKENDS = {
+    "cudnn": {},
+    "triton": {"max_autotune_conv_backends": "TRITON"},
+    "triton-gemm": {"max_autotune_conv_backends": "TRITON", "max_autotune_gemm_backends": "TRITON"},
+}
+"""Inductor options per ``conv_backend``. ``cudnn`` is the stock compile, where autotuning picks cuDNN or a generated
+(Triton) kernel for the patch convolution from timings at the first batch it sees. cuDNN then searches its algorithms
+again for every new batch size. ``triton`` allows only generated convolution kernels; ``triton-gemm`` does the same
+for the linear layers."""
+
+
+def compile_kwargs(mode: str, conv_backend: str = "cudnn") -> dict:
+    """``torch.compile`` arguments for a compile mode and a ``CONV_BACKENDS`` name."""
+    if conv_backend not in CONV_BACKENDS:
+        raise ValueError(f"conv_backend must be one of {sorted(CONV_BACKENDS)}, not {conv_backend!r}")
+    if not CONV_BACKENDS[conv_backend]:
+        return {"mode": mode}
+    # torch.compile takes a mode or options, not both. It turns a mode into these options itself, so pass them.
+    return {"options": {**torch._inductor.list_mode_options(mode, True), **CONV_BACKENDS[conv_backend]}}
+
 
 class dino_patch_features(ManagerTermBase):
     """Patch tokens of a frozen DINOv3 ViT for each camera, shape ``(num_envs, cameras, patches, features)``.
@@ -45,8 +65,16 @@ class dino_patch_features(ManagerTermBase):
         self.model = model.to(env.device, torch.bfloat16).eval().requires_grad_(False)
         # torch.compile mode for the backbone, or None. Batch sizes vary (frozen cameras are skipped), hence dynamic.
         self.encode = self.model.forward_features
-        if cfg.params.get("compile"):
-            self.encode = torch.compile(self.model.forward_features, mode=cfg.params["compile"], dynamic=True)
+        mode = cfg.params.get("compile")
+        conv_backend = cfg.params.get("conv_backend") or "cudnn"
+        if mode:
+            self.encode = torch.compile(self.model.forward_features, dynamic=True, **compile_kwargs(mode, conv_backend))
+        print(
+            f"DINO_COMPILE mode={mode} conv_backend={conv_backend if mode else 'cudnn'}"
+            f" options={compile_kwargs(mode, conv_backend).get('options') if mode else None}"
+            f" inductor_cache={os.environ.get('TORCHINDUCTOR_CACHE_DIR', 'default')}",
+            flush=True,
+        )
         shape = (1, 3, 1, 1)
         self.mean = torch.tensor(model.pretrained_cfg["mean"], device=env.device).view(shape)
         self.std = torch.tensor(model.pretrained_cfg["std"], device=env.device).view(shape)
@@ -88,7 +116,7 @@ class dino_patch_features(ManagerTermBase):
         except Exception as error:  # compilation happens on the first call and needs a working compiler toolchain
             if self.encode == self.model.forward_features:
                 raise
-            print(f"[dino_patch_features] torch.compile failed, running the backbone uncompiled: {error!r}")
+            print(f"DINO_COMPILE_FAILED torch.compile failed, running the backbone uncompiled: {error!r}", flush=True)
             self.encode = self.model.forward_features
             return self.encode(x)
 
@@ -105,6 +133,7 @@ class dino_patch_features(ManagerTermBase):
         pose_term: ObservationTermCfg | None = None,
         keep_images: bool | None = None,
         compile: str | None = None,
+        conv_backend: str | None = None,
     ) -> torch.Tensor:
         views = []
         if self.debug_images is not None:
