@@ -11,7 +11,7 @@ from src.physics import installed
 
 if __name__ == "__main__":
     p = parser(__doc__)
-    p.add_argument("--solver", choices=("stock", "fast"), default="stock")
+    p.add_argument("--solver", choices=("stock", "fast", "world"), default="stock")
     p.add_argument("--checkpoint", type=Path, required=True)
     p.add_argument("--warmup", type=int, default=20)
     p.add_argument("--steps", type=int, default=20)

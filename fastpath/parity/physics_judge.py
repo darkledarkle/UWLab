@@ -183,7 +183,7 @@ def run(a):
 
 if __name__ == "__main__":
     p = parser(__doc__)
-    p.add_argument("--solver", choices=("stock", "fast"), required=True)
+    p.add_argument("--solver", choices=("stock", "fast", "world"), required=True)
     p.add_argument("--checkpoint", type=Path, required=True)
     args = p.parse_args()
     args.checkpoint = args.checkpoint.resolve(strict=True)
