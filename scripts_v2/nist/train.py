@@ -53,6 +53,15 @@ parser.add_argument(
         " configs); the DINO features are unchanged. Reset-bank collection and the first reset render in full"
     ),
 )
+parser.add_argument(
+    "--dino_conv_backend",
+    choices=("cudnn", "triton", "triton-gemm"),
+    help=(
+        "Kernels the DINO compile may use. triton: a generated kernel for the patch convolution, so cuDNN does not"
+        " search its algorithms again at every new live batch size; triton-gemm: generated kernels for the linear"
+        " layers too. Default cudnn: autotuning picks cuDNN/cuBLAS or generated kernels from its timings"
+    ),
+)
 parser.add_argument("--output", type=Path, default=Path("logs/nist"))
 parser.add_argument(
     "--physics_evidence_dir",
@@ -146,6 +155,15 @@ def main(cfg):
     cfg.physics_evidence_dir = str(
         args.physics_evidence_dir / rank_output.name if args.physics_evidence_dir else rank_output / "physics"
     )
+    if args.dino_conv_backend:
+        from uwlab_tasks.manager_based.manipulation.nist.mdp.dino import dino_patch_features
+
+        groups = [g for g in vars(cfg.observations).values() if g is not None]
+        terms = [t for g in groups for t in vars(g).values() if getattr(t, "func", None) is dino_patch_features]
+        if not terms:
+            raise ValueError(f"--dino_conv_backend: {args.task} has no DINO observation term")
+        for term in terms:
+            term.params["conv_backend"] = args.dino_conv_backend
     env = gym.make(args.task, cfg=cfg)
     try:
         # Include the collision schemas resolved during environment construction.
