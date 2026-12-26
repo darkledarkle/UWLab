@@ -45,6 +45,14 @@ parser.add_argument("--reset_bank", type=Path)
 parser.add_argument("--collect_only", action="store_true")
 parser.add_argument("--resume", type=Path, help="Checkpoint with actor, critic, optimizer and iteration")
 parser.add_argument("--save_interval", type=int, default=200)
+parser.add_argument(
+    "--skip_frozen_view_render",
+    action="store_true",
+    help=(
+        "During training, do not render Newton Warp camera views whose frame is frozen this step (intermittent vision"
+        " configs); the DINO features are unchanged. Reset-bank collection and the first reset render in full"
+    ),
+)
 parser.add_argument("--output", type=Path, default=Path("logs/nist"))
 parser.add_argument(
     "--physics_evidence_dir",
@@ -185,7 +193,13 @@ def main(cfg):
         if args.resume:
             print(f"SGS_RESUMED next_iteration={done}", flush=True)
         remaining = args.max_iterations - done
-        if remaining > 0:
+        if remaining > 0 and args.skip_frozen_view_render:
+            # Installed only here: bank collection and the resets above read the cameras in full.
+            from uwlab_tasks.manager_based.manipulation.nist.utils.frozen_view_render import skip_frozen_view_render
+
+            with skip_frozen_view_render(env.unwrapped, runner, report_interval=agent.save_interval):
+                runner.learn(num_learning_iterations=remaining, init_at_random_ep_len=True)
+        elif remaining > 0:
             runner.learn(num_learning_iterations=remaining, init_at_random_ep_len=True)
         for model in (runner.alg.actor, runner.alg.critic):
             if not all(torch.isfinite(p).all() for p in model.parameters()):
