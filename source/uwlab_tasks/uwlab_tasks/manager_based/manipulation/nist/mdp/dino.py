@@ -70,6 +70,11 @@ class dino_patch_features(ManagerTermBase):
                 if isinstance(value, SceneEntityCfg):
                     value.resolve(env.scene)
         self.debug_images: list[torch.Tensor] | None = [] if cfg.params.get("keep_images") else None
+        if cfg.params.get("fp16_accumulate"):
+            # Opt-in and fragile (private Inductor internals); replaces ``self.encode`` or leaves it alone.
+            from .dino_fp16 import install
+
+            install(self)
 
     def reset(self, env_ids=None) -> None:
         if self.exposure:
@@ -103,6 +108,7 @@ class dino_patch_features(ManagerTermBase):
         exposure: dict | None = None,
         degradation: dict | None = None,
         pose_term: ObservationTermCfg | None = None,
+        fp16_accumulate: bool | None = None,
         keep_images: bool | None = None,
         compile: str | None = None,
     ) -> torch.Tensor:
