@@ -14,13 +14,15 @@ GPU 0, 2,048 worlds, three complete stock graph steps after CUPTI initialization
 
 ## Render
 
-GPU 1, 2,048 worlds, three warmed rollout steps. Denominator is 410.45 ms for both views. Source `pinned_render/result.json`. The frozen-view estimate overlaps the view-specific candidates.
+Round 2 measured 416.82 ms for two stock fixed-pose views on GPU 0 at 2,048 worlds. The rows below target different parts of the same fused kernel. Ceilings use the full stock workload so they can be compared with the measured ablations. Actual savings on a renderer that skips frozen views apply only to live rows. The ceilings overlap and cannot be added.
 
-| Rank | Candidate | Targeted cost | Component ceiling | Evidence |
+| Rank | Candidate | Measured cost targeted | Stock render ceiling | Evidence |
 |---:|---|---:|---:|---|
-| 1 | Reduce wrist-view intersection and shadow-ray work inside the fused renderer. | 250.701 ms | 2.569× | Wrist-view call, including its cached BVH lookup. |
-| 2 | Reduce side-view traversal cost at the same poses. | 159.612 ms | 1.636× | Side-view call, including shared BVH refit. |
-| 3 | Gate ray work for frozen world/view pairs when all downstream consumers reuse the preceding frame. | 80.020 ms | 1.242× | 399–401 of 2,048 worlds per view were frozen. Estimate assumes per-world cost is uniform within each view. Verify masks and pixel/feature parity for every consumed frame. |
+| 1 | Cull mesh candidates earlier in the wrist view, starting with the fixed camera mount and gripper submeshes. Preserve nearest-hit ties and joint-dependent finger motion. | 150.92 ms wrist closest-shape pass | 1.568× if the entire pass disappeared | 8.67 mesh queries per primary wrist ray, 2.47 side. The wrist's lower quadrants issue 10.96 and 10.77. The fixed mount was tested for every sampled wrist ray and won 2.58%. |
+| 2 | Reject shadow queries only where a conservative bound proves the directional light unoccluded. | 102.22 ms marginal shadow cost, both views | 1.325× | 54.46 million shadow rays in the full frame. Turning shadows off changed both images and DINO. |
+| 3 | Defer smooth-normal calculation until the final closest shape is known, preserving face ID, barycentrics and interpolation. | About 82.46 ms for normals over closest-shape only, both views | 1.247× | Normal-only render cost 111.72 ms side and 201.26 ms wrist versus 79.60 and 150.92 ms shape-only. The difference also includes changes in kernel specialization and output traffic. |
+
+Evidence under `logs/probes/2026-12-25_fastpath_round2/attribution/` includes `result.json` for ablations and `primary_work/result.json` for sampled ray counters and normals-only timing. The stock renderer uses cuBQL mesh BVHs. The tested SAH rebuild of those meshes slowed both views.
 
 ## PPO
 
