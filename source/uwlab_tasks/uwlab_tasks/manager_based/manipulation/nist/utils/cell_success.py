@@ -330,6 +330,18 @@ class GistEstimator:
         self.env_steps += step - self._last_step if step >= self._last_step else step
         self._last_step = step
 
+    def restart(self, step: int) -> None:
+        """Start from nothing at environment step ``step`` of this process: empty buffer, update 0, warm-up ahead.
+
+        For a run that resumes a checkpoint without gist state (the sampler's opt-in estimator switch). The ensemble
+        keeps its initialisation, so this must come before the first refresh.
+        """
+        self.episodes = self.refreshes = self.env_steps = self.last_refresh_update = 0
+        self.active, self._last_step = False, int(step)
+        self._mean = self._std = None
+        with torch.inference_mode(False):
+            self.train_loss = torch.zeros((), device=self.device)
+
     def advance(self, step: int) -> bool:
         """Refresh at the first call in every ``refresh_updates``-th PPO update; True if it trained."""
         self.sync(step)
