@@ -1074,6 +1074,13 @@ class reset_accumulator(ManagerTermBase):
         """Bank state and sampler config of ``cells``; the inverse of :meth:`cell_of`."""
         return torch.div(cells, self.num_configs, rounding_mode="floor"), cells % self.num_configs
 
+    def draw_cells(self, env: ManagerBasedRLEnv, env_ids: torch.Tensor, probs: torch.Tensor) -> torch.Tensor:
+        """Cells of the episodes that ``env_ids`` start now, drawn with ``probs``.
+
+        An evaluation replaces this on the instance to run a fixed list of cells (``scripts_v2/nist/eval.py``).
+        """
+        return torch.multinomial(probs, len(env_ids), replacement=True)
+
     def record_outcomes(self, cells: torch.Tensor, outcomes: torch.Tensor) -> None:
         """Count finished episodes that ran ``cells`` with success ``outcomes`` (0 or 1)."""
         self.score.add(self.success_rate[cells], outcomes)
@@ -1352,7 +1359,7 @@ class reset_accumulator(ManagerTermBase):
         if hasattr(env, "extras"):
             env.extras.setdefault("log", {}).update(self._log_values(probs))
 
-        slot_idx, config_idx = self.slot_and_config(torch.multinomial(probs, len(env_ids), replacement=True))
+        slot_idx, config_idx = self.slot_and_config(self.draw_cells(env, env_ids, probs))
         self.sampled_slots[env_ids] = slot_idx
         self.sampled_configs[env_ids] = config_idx
         self.sampled_tags[env_ids] = self.buffer.tags[slot_idx]
