@@ -12,10 +12,10 @@ def rel(a, b):
     return abs(a-b) / max(abs(a), abs(b), 1e-12)
 
 
-def compare(left, right, initial):
+def compare(left, right, initial, same_gpu=True):
     a, b = (json.loads((p / "result.json").read_text()) for p in (left, right))
     x, y = (torch.load(p / "after.pt", map_location="cpu", weights_only=True) for p in (left, right))
-    assert a["gpu_before"]["uuid"] == b["gpu_before"]["uuid"]
+    assert not same_gpu or a["gpu_before"]["uuid"] == b["gpu_before"]["uuid"]
     assert x["params"] == y["params"] and x["buffers"] == y["buffers"]
     def metrics(pairs):
         diff, nx, ny, same = 0., 0., 0., True
