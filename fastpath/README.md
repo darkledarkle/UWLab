@@ -50,6 +50,10 @@ the same starts), not chosen in advance.
   training run meant to produce a policy without the supervising session's go-ahead.
 - Workers do not commit. The supervising session reviews, re-runs one headline number, and commits.
 - Look APIs up in the installed Warp, Newton and mujoco_warp sources instead of relying on memory.
-- Default vehicle is Warp kernels in the existing `isaaclab-3.1` env (starfish's driver stops at CUDA 12.6; the
-  reference repo's C++ build wants CUDA 13). A C++/CUDA path is a proposal for the supervisor, with the measured gap
-  that justifies it.
+- Reference stack: Newton 1.9.0, Warp 1.20.1, MuJoCo Warp 4.1.0 (the `uwlab-lab31` project env; `source
+  fastpath/run_env.sh`). Newton 1.10.0.dev0 from the stock `isaaclab-3.1` env crashes the 2,048-env peg step with
+  CUDA error 700 and is not a reference.
+- Default vehicle is Warp kernels on that stack (starfish's driver stops at CUDA 12.6; the reference repo's C++ build
+  wants CUDA 13). A C++/CUDA path is a proposal for the supervisor, with the measured gap that justifies it.
+- Count kernel launches only on a graph recaptured after CUPTI initialisation; a graph captured earlier hides the
+  conditional solver loop (40 against about 600 launches per step in round 1).
