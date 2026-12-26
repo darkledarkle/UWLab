@@ -45,3 +45,16 @@ Earlier baseline rows are carried over. New measurements below use GPU 0 for pol
 | Same-start reference, 64 RGB worlds × 100 steps | New | Contact pair sets agree 79.81% | `pinned_noise/result.json` |
 
 The native Newton 1.10.0.dev0 diagnostic exited 1 with CUDA 700 on contact conversion. Historical reset-only diagnostic files are retained in the probe directory. ROUND1_REPORT.md documents the full pinned measurements.
+
+## Round 2 · camera render
+
+Fixed-pose diagnostics use 2,048 worlds on GPU 0. Both-view times sum the individual view calls. The rollout timing decision uses separate measurements. Evidence is under `logs/probes/2026-12-25_fastpath_round2/`.
+
+| Candidate or diagnostic | Stock → variant, both views | Gate or reason | Decision | Evidence |
+|---|---:|---|---|---|
+| 64² strided rays, nearest-neighbor expansion to 128² | 416.82 → 149.12 ms (2.80×) | Archived replay changed 13.35% of side pixels and 13.70% of wrist pixels. Mean image DINO cosine distance 0.07295 / 0.07901. | Proposal only | `attribution/result.json`, `replay/proposals/result.json` |
+| Disable shadows | 416.82 → 314.60 ms (1.325×) | Archived replay changed 33.25% of side pixels and 48.27% of wrist pixels. Mean image DINO cosine distance 0.02126 / 0.03058. | Proposal only | `attribution/result.json`, `replay/proposals/result.json` |
+| Disable textures | 416.82 → 407.46 ms | Archived replay changed 31 wrist pixels, max error 41, max image DINO distance 0.000592. Side was exact. | Rejected at the zero gate | `attribution/result.json`, `replay/proposals/result.json` |
+| SAH mesh BVHs in place of cuBQL | 416.82 → 433.18 ms | Slower. | Rejected diagnostic | `attribution/result.json` |
+| View-priority dispatch, 8×4 tiles, 16×4 tiles or 128-thread blocks | 416.82 → 621.93, 435.39, 449.71, 427.09 ms respectively | Stock 8×8 tiling and 64-thread blocks were faster than each tested alternative. | Rejected diagnostics | `attribution/result.json` |
+| Skip frozen world/view pairs in the DINO observation and supply full RGB on public read | Rollout render 430.71 ± 3.23 → 344.97 ± 9.30 ms. Plain RGB step 954.32 ± 23.91 → 860.13 ± 26.43 ms. | Zero paired RGB/DINO error, disjoint timing ranges, 300-step actor judge 212/2,048 stock and 214/2,048 fast. | **Kept** | `replay/fast/result.json`, `timing/*/random.json`, `rollout/*/result.json` |

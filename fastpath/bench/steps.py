@@ -10,7 +10,7 @@ from statistics import mean, stdev
 from unittest.mock import patch
 
 import torch
-from common import gpu_state, parser, sync, task_env
+from common import RGB, gpu_state, parser, sync, task_env
 
 
 def distribution(values):
@@ -78,18 +78,22 @@ def actor_from_checkpoint(task, path, obs, action_dim, device):
 
 
 @torch.inference_mode()
-def run(env, args):
+def run(env, args, hooks=None):
     from tensordict import TensorDict
     u = env.unwrapped
     A = u.action_manager.total_action_dim
     count = args.warmup + 2 * args.repeats * args.steps
     sequences = torch.rand(count, u.num_envs, A, generator=torch.Generator().manual_seed(123))
     sequences = (sequences * 2 - 1).to(u.device)
+    renderer = None
     labels = ["physics", "camera_render", "dino", "observations", "reset", "policy_inference", "other"]
     for policy in ["random"] + (["trained"] if args.checkpoint else []):
         # Restore the per-arm reset/phase/action seeds before the warm-up.
         torch.manual_seed(args.seed)
         obs, _ = env.reset(seed=args.seed)
+        if args.renderer == "fast" and renderer is None:
+            from src.render import fast_renderer
+            renderer = hooks.enter_context(fast_renderer(u))
         u.episode_length_buf[:] = torch.randint_like(u.episode_length_buf, high=int(u.max_episode_length))
         actor, checkpoint = None, None
         if policy == "trained":
@@ -129,10 +133,16 @@ def run(env, args):
             split["other"] = e2e - sum(split.values())
             rows.append(dict(repeat=repeat, plain_ms=plain, instrumented_ms=e2e, **split,
                              calls=dict(timer.calls), before=before, after=gpu_state(u.device)))
+            if renderer is not None:
+                rows[-1]["fast_cameras"] = {
+                    name: {"masked_draws_total": renderer.cameras[u.scene.sensors[name]].masked_draws,
+                           "full_frames_requested": renderer.cameras[u.scene.sensors[name]].raw_reader}
+                    for name in ("side_camera", "wrist_camera")
+                }
             print(policy, repeat, f"plain {plain:.2f} instrumented {e2e:.2f} ms", flush=True)
         summary = {key: distribution([r[key] for r in rows]) for key in ["plain_ms", "instrumented_ms", *labels]}
         summary["overhead_vs_plain_pct"] = 100 * (summary["instrumented_ms"]["mean"] / summary["plain_ms"]["mean"] - 1)
-        result = dict(task=args.task, env_count=u.num_envs, bank=str(args.bank), seed=args.seed, policy=policy,
+        result = dict(renderer=args.renderer, task=args.task, env_count=u.num_envs, bank=str(args.bank), seed=args.seed, policy=policy,
                       checkpoint=checkpoint, gpu=gpu_state(u.device), policy_step_s=u.step_dt,
                       warmup=args.warmup, steps_per_repeat=args.steps, repeats=rows, summary_ms=summary,
                       components="Exclusive wall times. DINO is the backbone only. Observations include preprocessing. "
@@ -143,6 +153,7 @@ def run(env, args):
 
 if __name__ == "__main__":
     p = parser(__doc__)
+    p.add_argument("--renderer", choices=["stock", "fast"], default="stock")
     p.add_argument("--checkpoint", type=Path)
     p.add_argument("--warmup", type=int, default=20)
     p.add_argument("--repeats", type=int, default=3)
@@ -152,5 +163,7 @@ if __name__ == "__main__":
         args.checkpoint = args.checkpoint.resolve(strict=True)
     if min(args.warmup, args.steps, args.repeats) < 1:
         raise ValueError("Timing requires positive warm-up, steps and repeats.")
-    with task_env(args) as env:
-        run(env, args)
+    if args.renderer == "fast" and args.task != RGB:
+        p.error("--renderer fast requires the RGB task")
+    with task_env(args) as env, ExitStack() as hooks:
+        run(env, args, hooks)

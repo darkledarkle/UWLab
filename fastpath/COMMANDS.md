@@ -5,6 +5,7 @@ Run from the worktree in a fresh Bash shell. The claim tool selects the lowest f
 ```bash
 cd ~/research/wt/fastpath-01-loop-harness
 df -h /
+export FASTPATH_ENV=hybrid
 source fastpath/run_env.sh
 claim=~/research/agent-knowledge/tools/gpu-claim
 out=logs/probes/2026-12-25_fastpath_round1
@@ -84,3 +85,36 @@ python fastpath/parity/noise_floor.py "$out/ref_reset_a" "$out/ref_reset_b" --ou
 CUDA_LAUNCH_BLOCKING=1 "$claim" python fastpath/bench/smoke.py --graph-off --device 'cuda:{GPU}' --num_envs 2048 --out "$out/graph_off"
 ```
 
+
+## Round 2
+
+Run from the worktree in a fresh Bash shell. These commands use the native project environment. The claim tool chooses the lowest eligible GPU. Check the UUIDs in the JSON before comparing timings. Use a fresh output directory for a re-run.
+
+```bash
+export FASTPATH_ENV=project PYTHONUNBUFFERED=1
+source fastpath/run_env.sh
+claim=~/research/agent-knowledge/tools/gpu-claim
+out=logs/probes/2026-12-25_fastpath_round2
+rgb=UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-v0
+model=~/research/UWLab-pomdp-lab31/logs/probes/2026-12-25_latent_vs_vision_config/ckpt/model_600.pt
+"$claim" python fastpath/bench/steps.py --device 'cuda:{GPU}' --viz none --num_envs 2048 --warmup 20 --steps 20 --repeats 3 --out "$out/project_state"
+"$claim" python fastpath/bench/render_attribution.py --device 'cuda:{GPU}' --viz none --num_envs 2048 --out "$out/attribution"
+"$claim" python fastpath/bench/ray_work.py --device 'cuda:{GPU}' --viz none --num_envs 2048 --out "$out/attribution/primary_work"
+"$claim" python fastpath/reference/render_capture.py --device 'cuda:{GPU}' --viz none --out "$out/replay/capture"
+"$claim" python fastpath/parity/render_replay.py --device 'cuda:{GPU}' --viz none --capture "$out/replay/capture" --out "$out/replay/stock"
+"$claim" python fastpath/parity/render_replay.py --device 'cuda:{GPU}' --viz none --capture "$out/replay/capture" --renderer fast --gate "$out/replay/stock/result.json" --out "$out/replay/fast"
+"$claim" python fastpath/parity/render_replay.py --device 'cuda:{GPU}' --viz none --capture "$out/replay/capture" --proposal-metrics --gate "$out/replay/stock/result.json" --compare-stock-runs "$out/replay/stock" "$out/replay/fast" --out "$out/replay/proposals"
+```
+
+Headline timings use two independent processes per renderer, in stock–fast–fast–stock order. Each runs 12 warm-up steps and three repeats of 10 plain and 10 instrumented steps.
+
+```bash
+for arm in stock_a fast_a fast_b stock_b; do
+    "$claim" python fastpath/bench/steps.py --device 'cuda:{GPU}' --viz none --task "$rgb" --num_envs 2048 --renderer "${arm%_*}" --warmup 12 --steps 10 --repeats 3 --out "$out/timing/$arm" || break
+done
+for arm in fast stock; do
+    "$claim" python fastpath/bench/render_rollout.py --device 'cuda:{GPU}' --viz none --num_envs 2048 --renderer "$arm" --checkpoint "$model" --steps 300 --check-every 50 --out "$out/rollout/$arm" || break
+done
+```
+
+The timing and rollout entry points perform the first stock reset before installing the fast renderer. That reset reads camera metadata while initializing the mount. Subsequent DINO-only reads can skip frozen rows. A public raw camera read within the fast scope restores the complete frame and opts that view into full rendering for the rest of the scope. Install before handing raw tensor aliases to custom readers. Registered recorders and video consumers use full frames.
