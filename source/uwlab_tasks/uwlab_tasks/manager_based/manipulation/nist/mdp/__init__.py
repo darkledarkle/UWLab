@@ -28,6 +28,7 @@ from .events import (  # noqa: F401
     settle_object_under_gravity,
 )
 from .observations import ScenePointCloud, target_asset_pose_in_root_asset_frame, time_left  # noqa: F401
+from .rays import ray_depth_patches  # noqa: F401
 from .rewards import (  # noqa: F401
     action_l2_clamped,
     action_rate_l2_clamped,
