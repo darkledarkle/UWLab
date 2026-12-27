@@ -49,6 +49,17 @@ gym.register(
     },
 )
 
+gym.register(
+    id="UW-Rectangular-Peg-Insert-Ur7e-Pomdp-Ray-v0",
+    entry_point="uwlab_tasks.manager_based.manipulation.newton_env:AssemblyNewtonEnv",
+    disable_env_checker=True,
+    kwargs={
+        "env_cfg_entry_point": f"{__name__}.rectangular_peg_pomdp_ray_env_cfg:NISTRectangularPeg16PomdpRayEnvCfg",
+        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:NISTPomdpRayPPORunnerCfg",
+        "reset_bank_task": "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-v0",  # same resets and physics
+    },
+)
+
 for _task in ("Rod", "Gear", "Nut"):
     gym.register(
         id=f"UW-NIST-{_task}-Ur7e-RGBDAgger-v0",

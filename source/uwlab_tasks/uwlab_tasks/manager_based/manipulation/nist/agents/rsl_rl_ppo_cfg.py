@@ -133,3 +133,14 @@ class NISTPomdpRGBPPORunnerCfg(NISTPomdpPPORunnerCfg):
         **{k: v for k, v in NISTPomdpPPORunnerCfg().algorithm.to_dict().items() if k != "class_name"},
         return_head_coef=NISTPomdpPPORunnerCfg().algorithm.value_loss_coef,
     )
+
+
+@configclass
+class NISTPomdpRayPPORunnerCfg(NISTPomdpRGBPPORunnerCfg):
+    """The RGB runner with per-patch ray depth in place of DINO features; the critic is told no vision config."""
+
+    obs_groups = {
+        "actor": ["actor_history", "rays"],
+        "critic": ["proprio", "pointcloud"],
+    }
+    actor = NISTPomdpRGBPPORunnerCfg().actor.replace(visual_groups=["rays"])
