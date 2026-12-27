@@ -12,20 +12,24 @@ from .dino import camera_snapshot_pose, dino_patch_features, vision_config_one_h
 from .events import (  # noqa: F401
     grasp_held_asset,
     held_object_in_workspace,
-    pickup_start_accepted,
+    relabel_by_symmetry,
     randomize_arm_from_sysid,
     randomize_rel_cartesian_osc_gains,
     reset_accumulator,
-    reset_ee_pose_for_pickup,
-    reset_ee_pose_on_grasp_keypoint,
     reset_ee_pose_on_held_grasp,
     reset_ee_pose_uniform,
     reset_held_asset_in_gripper,
-    reset_held_asset_in_gripper_on_keypoint,
     reset_held_asset_on_fixed_asset,
     reset_object_pose_uniform,
     reset_strategy_chooser,
     settle_object_under_gravity,
+)
+from .grasp_starts import (  # noqa: F401
+    hand_reached_target,
+    touch_grasp,
+    start_pose_feasible,
+    starts_holding_part,
+    top_down_pinch,
 )
 from .observations import ScenePointCloud, target_asset_pose_in_root_asset_frame, time_left  # noqa: F401
 from .rewards import (  # noqa: F401

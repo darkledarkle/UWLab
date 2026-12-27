@@ -43,6 +43,7 @@ def make_task_board_reset_positioning(
     held_geom: ObjectGeometryCfg,
     hover_anchor_offset: Offset,
     grasp_theta_range: tuple[float, float] | None = None,
+    skill_families: bool = False,
 ) -> EventTerm:
     """Create the standard three-family reset accumulator for one task.
 
@@ -52,6 +53,8 @@ def make_task_board_reset_positioning(
         held_geom: Held-object assembly and grasp geometry.
         hover_anchor_offset: Board-frame anchor for start-grasped resets.
         grasp_theta_range: Robotiq driver-angle range [rad] every family starts at; None keeps the random aperture.
+        skill_families: Bank the five skill families of ``make_skill_reset_positioning`` instead (their fingers start
+            by measured clearance to the part, so ``grasp_theta_range`` and the touch aperture do not apply).
 
     Returns:
         Collision-checked, balanced reset accumulator event.
@@ -75,6 +78,7 @@ def make_task_board_reset_positioning(
         },
         fixed_asset_name="nistboard",
         reset_assets=("robot", "rod", "nistboard"),
+        skill_families=skill_families,
     )
     object_gate = term.params["acceptance_conditions"]["object_collision_free"]
     object_gate.num_points = 2048

@@ -25,7 +25,13 @@ from uwlab_tasks.manager_based.manipulation.physics_cfg import assembly_physics_
 
 from . import mdp as v2_mdp
 from .assembly_keypoints import NIST_BOARD
-from .env_cfg import _UR7E_ARM_JOINTS, NIST_BOARD_ANYWHERE_RANGE, NIST_BOARD_SIM2REAL_RANGE, make_reset_positioning
+from .env_cfg import (
+    _UR7E_ARM_JOINTS,
+    NIST_BOARD_ANYWHERE_RANGE,
+    NIST_BOARD_SIM2REAL_RANGE,
+    make_reset_positioning,
+    make_skill_reset_positioning,
+)
 from .factory_assets_cfg import ROD_16MM_USD
 from .scene_cfg import NISTOSCSceneCfg, NISTSim2RealSceneCfg
 from .utils.collision_analyzer_cfg import CollisionAnalyzerCfg
@@ -146,9 +152,24 @@ def _reset_positioning_term(
     reset_assets: tuple[str, ...] = ("robot", "rod", "nistboard"),
     readback_asset_pair: tuple[str, str] | None = None,
     readback_min_separation: float = 0.0,
+    skill_families: bool = False,
 ) -> EventTerm:
-    """Build a collision-checked reset bank from three grasp strategies."""
+    """Build a collision-checked reset bank from three grasp strategies.
+
+    With ``skill_families`` the bank holds the five families of :func:`make_skill_reset_positioning` instead, and a
+    candidate must also have a feasible start pose, a hand that arrived where it was aimed and a part that came to
+    rest.
+    """
     range_kwargs: dict = dict(chooser_kwargs or {})
+    if skill_families:
+        reset_term = make_skill_reset_positioning(reset_assets=tuple(reset_assets), **range_kwargs)
+        extra_conditions = {
+            "start_pose_feasible": v2_mdp.start_pose_feasible,
+            "hand_reached_target": v2_mdp.hand_reached_target,
+            "held_object_in_workspace": v2_mdp.held_object_in_workspace,
+        }
+    else:
+        reset_term, extra_conditions = make_reset_positioning(**range_kwargs), {}
     fixed_obstacles = [
         SceneEntityCfg(fixed_asset_name),
         *(SceneEntityCfg(name) for name in extra_obstacle_names),
@@ -158,7 +179,7 @@ def _reset_positioning_term(
         func=v2_mdp.reset_accumulator,
         mode="reset",
         params={
-            "reset_term": make_reset_positioning(**range_kwargs),
+            "reset_term": reset_term,
             "reset_assets": list(reset_assets),
             "acceptance_conditions": {
                 "robot_self_collision_free": RobotSelfCollisionCfg(),
@@ -176,6 +197,7 @@ def _reset_positioning_term(
                     asset_cfg=SceneEntityCfg("robot"),
                     obstacle_cfgs=[SceneEntityCfg("rod"), *fixed_obstacles],
                 ),
+                **extra_conditions,
             },
             "buffer_size": 32768,
             "balanced": True,

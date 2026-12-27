@@ -26,6 +26,7 @@ from isaaclab.managers import ManagerTermBase
 from isaaclab.utils.assets import retrieve_file_path
 
 from ...assembly_symmetry import apply, sample_pose
+from ..utils.collision_analyzer_cfg import CollisionAnalyzerCfg
 from ..utils.cell_success import SGS_ESTIMATORS, CellSuccessCounts, PrequentialScore
 from ..utils.state_buffer import StateBuffer
 from ..utils.state_ops import get_reset_state, reset_state_dim, set_reset_state
@@ -202,6 +203,9 @@ class reset_ee_pose_uniform(ManagerTermBase):
             scale=1.0,
         )
         self.solver: DifferentialInverseKinematicsAction | None = None
+        # How far each environment's latest solve ended from its target: position [m] and rotation [rad].
+        self.ik_pos_error = torch.zeros(env.num_envs, device=env.device)
+        self.ik_rot_error = torch.zeros(env.num_envs, device=env.device)
 
     def __call__(
         self,
@@ -263,6 +267,9 @@ class reset_ee_pose_uniform(ManagerTermBase):
             )
         # Refresh the jacobian view for the next solve.
         self.solver._compute_frame_jacobian()
+        reached_pos, reached_quat = self.solver._compute_frame_pose()
+        self.ik_pos_error[env_ids] = (reached_pos[env_ids] - pos_b[env_ids]).norm(dim=1)
+        self.ik_rot_error[env_ids] = math_utils.quat_error_magnitude(reached_quat[env_ids], quat_b[env_ids])
 
 
 class reset_ee_pose_on_held_grasp(reset_ee_pose_uniform):
@@ -303,149 +310,6 @@ class reset_ee_pose_on_held_grasp(reset_ee_pose_uniform):
         self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
 
 
-class reset_ee_pose_on_grasp_keypoint(reset_ee_pose_on_held_grasp):
-    """Draw one grasp keypoint per environment, put the hand on it and set the fingers to its touch angle.
-
-    Each keypoint is a grasp frame on the held asset and the Robotiq driver angle [rad] at which the pads touch the
-    asset there. ``shares`` is the probability of each keypoint in a candidate, and the share of each keypoint among
-    the states the balanced reset bank keeps. pose_range shifts the hand [m] along its own grasp axes.
-
-    With ``max_hand_tilt`` [rad] the step also orients the asset, about its own position. The hand leans up to that
-    far from pointing straight down and pivots up to ``max_grasp_angle`` [rad] off the asset's long axis (grasp z),
-    to either side, about the pads' closing axis (grasp y), which is the one way flat pads hold a pivoted asset.
-    The asset's lean follows from the two: the hand's lean minus the pivot. Asset, hand and vertical share one
-    plane at a random heading, turned so that the hand's ``top_side`` (-1 or +1 along grasp x, the side the wrist
-    camera sits on) faces up.
-    """
-
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
-        super().__init__(cfg, env)
-        self.shares = torch.tensor(cfg.params["shares"], device=env.device)
-        # Keypoint index of each environment's latest candidate.
-        self.keypoint_samples = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)
-
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor,
-        robot_ik_cfg: SceneEntityCfg,
-        held_asset_cfg: SceneEntityCfg,
-        keypoints: tuple[tuple[Offset, float], ...],
-        shares: tuple[float, ...],
-        gripper_grasp_offset: Offset,
-        gripper_coupling: dict[str, float],
-        pose_range: dict[str, tuple[float, float]] | None = None,
-        ik_iterations: int = 10,
-        max_hand_tilt: float | None = None,
-        max_grasp_angle: float = 0.0,
-        top_side: float = 1.0,
-    ) -> None:
-        if isinstance(env_ids, slice):
-            env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
-        choice = self._draw_keypoints(env_ids)
-        for i, (grasp_offset, theta) in enumerate(keypoints):
-            ids = env_ids[choice == i]
-            if ids.numel() == 0:
-                continue
-            if max_hand_tilt is None:
-                hand = (robot_ik_cfg, held_asset_cfg, grasp_offset, gripper_grasp_offset, pose_range, ik_iterations)
-                super().__call__(env, ids, *hand)
-            else:
-                tilts = (max_hand_tilt, max_grasp_angle, top_side)
-                self._pivot_grasp(env, ids, grasp_offset, gripper_grasp_offset, *tilts, ik_iterations)
-            grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
-
-    def _draw_keypoints(self, env_ids: torch.Tensor) -> torch.Tensor:
-        """Draw a keypoint index for each environment and remember it as the environment's latest candidate."""
-        choice = torch.multinomial(self.shares, len(env_ids), replacement=True)
-        self.keypoint_samples[env_ids] = choice
-        return choice
-
-    def _pivot_grasp(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor,
-        grasp_offset: Offset,
-        gripper_grasp_offset: Offset,
-        max_hand_tilt: float,
-        max_grasp_angle: float,
-        top_side: float,
-        ik_iterations: int,
-    ) -> None:
-        """Lean the hand, pivot the asset in it and put the hand there with its top side up."""
-        env_ids = self._seed_arm(env, env_ids)
-        n, device = len(env_ids), env.device
-
-        def uniform(bound: float) -> torch.Tensor:
-            return math_utils.sample_uniform(-bound, bound, (n, 1), device=device)
-
-        # Signed angles from vertical in the shared plane. The hand's sign is made positive: its lean direction
-        # becomes the plane's outward direction, so the same side of the hand is always the upper one.
-        hand_tilt = uniform(max_hand_tilt)
-        asset_tilt = hand_tilt - uniform(max_grasp_angle)
-        sign = torch.where(hand_tilt < 0, -1.0, 1.0)
-        asset_tilt, hand_tilt = sign * asset_tilt, sign * hand_tilt
-        heading = uniform(math.pi)
-        up = torch.tensor([0.0, 0.0, 1.0], device=device).expand(n, 3)
-        out = torch.cat([torch.cos(heading), torch.sin(heading), torch.zeros_like(heading)], dim=-1)
-        # Grasp-frame axes in the world: z from the fingertips to the wrist, x across the pads, y the closing axis.
-        hand_z = torch.cos(hand_tilt) * up + torch.sin(hand_tilt) * out
-        hand_x = top_side * (torch.sin(hand_tilt) * up - torch.cos(hand_tilt) * out)
-        closing = torch.cross(hand_z, hand_x, dim=-1)
-        asset_z = torch.cos(asset_tilt) * up + torch.sin(asset_tilt) * out
-        hand_quat = math_utils.quat_from_matrix(torch.stack([hand_x, closing, hand_z], dim=-1))
-        grasp_quat = math_utils.quat_from_matrix(
-            torch.stack([torch.cross(closing, asset_z, dim=-1), closing, asset_z], dim=-1)
-        )
-
-        asset_quat = math_utils.quat_mul(grasp_quat, math_utils.quat_inv(grasp_offset.quat_t(device).expand(n, -1)))
-        asset_pos = wp.to_torch(self.held.data.root_pos_w)[env_ids]
-        self.held.write_root_pose_to_sim(torch.cat([asset_pos, asset_quat], dim=-1), env_ids=env_ids)
-
-        grasp_pos = asset_pos + math_utils.quat_apply(asset_quat, grasp_offset.pos_t(device).expand(n, -1))
-        shift = math_utils.sample_uniform(self.ranges[:3, 0], self.ranges[:3, 1], (n, 3), device=device)
-        pos_w = grasp_pos + math_utils.quat_apply(hand_quat, shift)
-        hand_to_grasp = gripper_grasp_offset.quat_t(device).expand(n, -1)
-        quat_w = math_utils.quat_mul(hand_quat, math_utils.quat_inv(hand_to_grasp))
-        self._solve_ik(env_ids, pos_w, quat_w, ik_iterations)
-
-
-class reset_held_asset_in_gripper_on_keypoint(reset_ee_pose_on_grasp_keypoint):
-    """Draw one grasp keypoint per environment, put the asset in the hand there and set the fingers to its touch angle.
-
-    The hand stays where an earlier step put it; this is :func:`reset_held_asset_in_gripper` with the drawn keypoint as
-    the grasp frame. The balanced reset bank counts its draw like that of :class:`reset_ee_pose_on_grasp_keypoint`.
-    """
-
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor,
-        robot_ik_cfg: SceneEntityCfg,
-        holding_body_cfg: SceneEntityCfg,
-        held_asset_cfg: SceneEntityCfg,
-        keypoints: tuple[tuple[Offset, float], ...],
-        shares: tuple[float, ...],
-        gripper_grasp_offset: Offset,
-        gripper_coupling: dict[str, float],
-        held_asset_inhand_range: dict[str, tuple[float, float]] | None = None,
-        symmetry_id: str | None = None,
-        pose_range: dict[str, tuple[float, float]] | None = None,  # unused: the hand is already placed
-    ) -> None:
-        if isinstance(env_ids, slice):
-            env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
-        choice = self._draw_keypoints(env_ids)
-        for i, (grasp_offset, theta) in enumerate(keypoints):
-            ids = env_ids[choice == i]
-            if ids.numel() == 0:
-                continue
-            reset_held_asset_in_gripper(
-                env, ids, holding_body_cfg, held_asset_cfg, grasp_offset, gripper_grasp_offset,
-                held_asset_inhand_range, symmetry_id,
-            )  # fmt: skip
-            grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta_range=(theta, theta))
-
-
 def held_object_in_workspace(env: ManagerBasedEnv, env_ids: torch.Tensor, max_height: float = 1.0) -> torch.Tensor:
     """Acceptance check: the held object has a finite pose below ``max_height`` [m] over its environment origin.
 
@@ -455,18 +319,49 @@ def held_object_in_workspace(env: ManagerBasedEnv, env_ids: torch.Tensor, max_he
     return torch.isfinite(pose).all(dim=1) & (pose[:, 2] - env.scene.env_origins[env_ids, 2] < max_height)
 
 
+def underside_overhang(
+    points: torch.Tensor, contact: torch.Tensor, contact_tol: float, directions: torch.Tensor
+) -> torch.Tensor:
+    """``(n,)`` how far [m] an object's underside sticks out past its points of contact, in the worst horizontal
+    direction.
+
+    ``points`` (n, m, 3) lie on the object's surface, ``contact`` (n, m) marks those touching what it lies on, and
+    ``directions`` (d, 2) are horizontal unit vectors. The underside is every point within ``contact_tol`` of the
+    lowest. Zero when the underside is in contact out to its ends, infinite when none of it is in contact.
+    """
+    underside = points[:, :, 2] < points[:, :, 2].amin(dim=1, keepdim=True) + contact_tol
+    reach = points[:, :, :2] @ directions.T  # (n, m, d): how far out each point is
+    out = torch.where(underside[:, :, None], reach, -torch.inf).amax(dim=1)
+    held = torch.where((underside & contact)[:, :, None], reach, -torch.inf).amax(dim=1)
+    return (out - held).amax(dim=1).clamp_min(0.0)
+
+
 class settle_object_under_gravity(ManagerTermBase):
     """Let a freshly placed object fall into the scene, keep where it came to rest, and restore everything else.
 
     Stepping advances every environment, and the others may hold unfinished or rejected candidates that the solver
     cannot step, so all of them run a copy of one of the drops with the arm held at ``park_joint_pos``. Afterwards
     every body returns to the state it had before, except the object in the requested environments, which takes its
-    resting pose. A share of those is stood up on its tip at the place it came to rest. An object that did not
-    come to rest is parked ``PARK_HEIGHT`` above the scene for :func:`held_object_in_workspace` to reject.
+    resting pose.
+
+    The object is at rest when, window after window of ``rest_window_s``, it moved less than ``rest_shift`` [m] and
+    turned less than ``rest_turn`` [rad], ``rest_windows`` times running (the solver's velocity is no measure: it
+    reports a steady spin for a part lying still on a mesh). The drop runs until every object is at rest, at most
+    ``settle_time_s``.
+
+    With ``surface_names`` the object must also lie on exactly one of those assets, by the signed distance of points
+    on its collision surface to each: within ``contact_tol`` [m] of one and of no other (not propped between the
+    board and the table), not touching the parked robot, and with its underside, the points within ``contact_tol`` of
+    its lowest, sticking out past the points in contact by at most ``max_overhang`` [m] in any horizontal direction
+    (not hanging over an edge). Nothing here depends on the object's shape.
+
+    With ``object_box`` a share of the rested objects is stood up on its tip at the place it came to rest. An object
+    that did not come to rest is parked ``PARK_HEIGHT`` above the scene for :func:`held_object_in_workspace` to reject.
     Meant for reset-bank collection, where no episode is running.
     """
 
     PARK_HEIGHT = 3.0  # [m]
+    OVERHANG_DIRECTIONS = 24
 
     def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
         super().__init__(cfg, env)
@@ -476,13 +371,69 @@ class settle_object_under_gravity(ManagerTermBase):
         robot_cfg: SceneEntityCfg = cfg.params["robot_cfg"]
         self.hold = wp.to_torch(self.robot.data.default_joint_pos).clone()
         self.hold[:, robot_cfg.joint_ids] = torch.tensor(cfg.params["park_joint_pos"], device=env.device)
-        # Corners of the object's bounding box in its own frame, for finding its lowest point.
-        lo, hi = (torch.tensor(v, device=env.device) for v in cfg.params["object_box"])
-        picks = torch.cartesian_prod(*[torch.tensor([0, 1], device=env.device)] * 3)
-        self.corners = torch.where(picks.bool(), hi, lo)  # (8, 3)
+        # Corners of the object's bounding box in its own frame, for finding its lowest point when standing it up.
+        self.corners = None
+        if cfg.params.get("object_box") is not None:
+            lo, hi = (torch.tensor(v, device=env.device) for v in cfg.params["object_box"])
+            picks = torch.cartesian_prod(*[torch.tensor([0, 1], device=env.device)] * 3)
+            self.corners = torch.where(picks.bool(), hi, lo)  # (8, 3)
+        elif cfg.params.get("upright_fraction", 0.0) > 0.0:
+            raise ValueError("upright_fraction needs object_box")
+        # Signed distance from points on the object to each surface it may lie on, and to the robot.
+        from isaaclab.managers import SceneEntityCfg
+
+        self.surface_names = tuple(cfg.params.get("surface_names") or ())
+        self.distance_to = {}
+        for name in (*self.surface_names, robot_cfg.name) if self.surface_names else ():
+            analyzer_cfg = CollisionAnalyzerCfg(
+                num_points=int(cfg.params.get("surface_points") or 512),
+                max_dist=0.5,
+                min_dist=-1.0,  # non-zero: signed distances
+                asset_cfg=SceneEntityCfg(cfg.params["asset_cfg"].name),
+                obstacle_cfgs=[SceneEntityCfg(name)],
+            )
+            self.distance_to[name] = analyzer_cfg.class_type(analyzer_cfg, env)
+        angles = torch.arange(self.OVERHANG_DIRECTIONS, device=env.device) * (2 * math.pi / self.OVERHANG_DIRECTIONS)
+        self.directions = torch.stack([torch.cos(angles), torch.sin(angles)], dim=1)
         self.calls = 0
         self.rested_total = 0
         self.dropped_total = 0
+        self.failed: dict[str, int] = {}  # drops that failed each resting check
+
+    def resting_contact(
+        self, env: ManagerBasedEnv, env_ids: torch.Tensor, contact_tol: float = 0.001
+    ) -> dict[str, torch.Tensor]:
+        """What the object touches in its current pose: ``clearance`` (n, surfaces) [m] to each surface, ``touched``
+        (n, surfaces) bool, ``robot_clearance`` (n,) [m] and ``overhang`` (n,) [m], how far its underside sticks out
+        past its points of contact with the first surface it touches (infinite when it touches none)."""
+        n = len(env_ids)
+        robot_name = self.cfg.params["robot_cfg"].name
+        pose = wp.to_torch(self.asset.data.root_state_w)[env_ids, :7]
+        touched, clearance, overhang = [], [], torch.full((n,), float("inf"), device=env.device)
+        for name in self.surface_names:
+            analyzer = self.distance_to[name]
+            analyzer(env, env_ids)
+            m = analyzer.cfg.num_points
+            distance = wp.to_torch(analyzer.wp_signs)[: n * m].view(n, m)
+            contact = distance < contact_tol
+            touched.append(contact.any(dim=1))
+            clearance.append(distance.amin(dim=1).clone())
+            local = analyzer.local_pts[env_ids][:, 0]
+            points = pose[:, None, :3] + math_utils.quat_apply(
+                pose[:, None, 3:7].expand(n, m, 4).reshape(-1, 4), local.reshape(-1, 3)
+            ).view(n, m, 3)
+            first = touched[-1] & torch.isinf(overhang)
+            overhang = torch.where(first, underside_overhang(points, contact, contact_tol, self.directions), overhang)
+        analyzer = self.distance_to[robot_name]
+        analyzer(env, env_ids)
+        robot_points = wp.to_torch(analyzer.wp_signs)[: n * analyzer.cfg.num_points].view(n, -1)
+        robot_clearance = robot_points.amin(dim=1).clone()
+        return {
+            "clearance": torch.stack(clearance, dim=1),
+            "touched": torch.stack(touched, dim=1),
+            "robot_clearance": robot_clearance,
+            "overhang": overhang,
+        }
 
     def __call__(
         self,
@@ -492,12 +443,19 @@ class settle_object_under_gravity(ManagerTermBase):
         support_cfg: SceneEntityCfg,
         robot_cfg: SceneEntityCfg,
         park_joint_pos: tuple[float, ...],
-        object_box: tuple[tuple[float, float, float], tuple[float, float, float]],
         reset_assets: tuple[str, ...],
+        object_box: tuple[tuple[float, float, float], tuple[float, float, float]] | None = None,
         upright_fraction: float = 0.0,
-        settle_time_s: float = 1.0,
-        rest_speed: float = 0.05,
+        settle_time_s: float = 3.0,
+        rest_window_s: float = 0.2,
+        rest_shift: float = 0.0005,
+        rest_turn: float = 0.01,
         rest_height: float = 0.10,
+        rest_windows: int = 2,
+        surface_names: tuple[str, ...] | None = None,
+        surface_points: int | None = None,
+        contact_tol: float = 0.001,
+        max_overhang: float = 0.003,
     ) -> None:
         from ...newton_safety import clear_solver
 
@@ -520,11 +478,29 @@ class settle_object_under_gravity(ManagerTermBase):
 
         still = torch.zeros_like(self.hold)
         ticks_per_call = env.cfg.decimation if env.sim.backend_manager.handles_decimation() else 1
-        for _ in range(math.ceil(settle_time_s / (env.physics_dt * ticks_per_call))):
-            self.robot.write_joint_position_to_sim(position=self.hold)
-            self.robot.write_joint_velocity_to_sim(velocity=still)
-            env.sim.step(render=False)
-        env.scene.update(dt=env.step_dt)
+        tick = env.physics_dt * ticks_per_call
+        window = max(1, round(rest_window_s / tick))
+        earlier = dropped
+        windows_still = torch.zeros(n, dtype=torch.long, device=env.device)
+        self.rest_time = torch.full((n,), float("inf"), device=env.device)  # [s] when each drop was first at rest
+        for k in range(max(rest_windows, math.ceil(settle_time_s / (window * tick)))):
+            for _ in range(window):
+                self.robot.write_joint_position_to_sim(position=self.hold)
+                self.robot.write_joint_velocity_to_sim(velocity=still)
+                env.sim.step(render=False)
+            env.scene.update(dt=env.step_dt)
+            now = torch.nan_to_num(wp.to_torch(self.asset.data.root_state_w)[env_ids, :7], nan=1e6)
+            quiet = ((now[:, :3] - earlier[:, :3]).norm(dim=1) < rest_shift) & (
+                math_utils.quat_error_magnitude(now[:, 3:7], earlier[:, 3:7]) < rest_turn
+            )
+            windows_still = (windows_still + 1) * quiet
+            earlier = now.clone()
+            at_rest = windows_still >= rest_windows
+            first = at_rest & torch.isinf(self.rest_time)
+            now_s = torch.full_like(self.rest_time, (k + 1) * window * tick)
+            self.rest_time = torch.where(first, now_s, self.rest_time)
+            if at_rest.all():
+                break
 
         state = wp.to_torch(self.asset.data.root_state_w).clone()
         finite = torch.isfinite(state).all(dim=1) & torch.isfinite(wp.to_torch(self.robot.data.joint_pos)).all(dim=1)
@@ -533,215 +509,50 @@ class settle_object_under_gravity(ManagerTermBase):
         state = torch.nan_to_num(state[env_ids], nan=0.0, posinf=0.0, neginf=0.0)
         table = wp.to_torch(self.support.data.root_pos_w)[env_ids, 2]
         height = state[:, 2] - table
-        rested = (
-            finite[env_ids]
-            & (state[:, 7:].norm(dim=1) < rest_speed)
-            & (height > -0.01)
-            & (height < rest_height)
-            & ((state[:, :2] - dropped[:, :2]).norm(dim=1) < 0.15)
-        )
+        checks = {
+            "finite": finite[env_ids],
+            "still": windows_still >= rest_windows,
+            "above_support": height > -0.01,
+            "below_rest_height": height < rest_height,
+            "near_drop": (state[:, :2] - dropped[:, :2]).norm(dim=1) < 0.15,
+        }
+        if self.surface_names:
+            contact = self.resting_contact(env, env_ids, contact_tol)
+            checks["on_one_surface"] = contact["touched"].sum(dim=1) == 1
+            checks["clear_of_robot"] = contact["robot_clearance"] > contact_tol
+            checks["no_overhang"] = contact["overhang"] <= max_overhang
+            self.last_contact = contact
+        self.last_checks = checks
+        rested = torch.stack(list(checks.values())).all(dim=0)
         self.calls += 1
         self.rested_total += int(rested.sum())
         self.dropped_total += n
+        for name, ok in checks.items():
+            self.failed[name] = self.failed.get(name, 0) + int((~ok).sum())
         if self.calls in (1, 5, 20) or self.calls % 100 == 0:
-            print(f"SETTLE calls={self.calls} rested={self.rested_total}/{self.dropped_total}", flush=True)
+            print(
+                f"SETTLE calls={self.calls} rested={self.rested_total}/{self.dropped_total} failed={self.failed}",
+                flush=True,
+            )
         settled = state[:, :7].clone()
 
-        # Stand a share up on its tip, on whatever its lowest point was resting on.
-        corners_w = settled[:, None, :3] + math_utils.quat_apply(
-            settled[:, None, 3:7].expand(n, 8, 4).reshape(-1, 4), self.corners.repeat(n, 1)
-        ).view(n, 8, 3)
-        upright = rested & (torch.rand(n, device=env.device) < upright_fraction)
-        yaw = math_utils.sample_uniform(-math.pi, math.pi, (n,), device=env.device)
-        flat = torch.zeros_like(yaw)
-        settled[upright, 0:2] = corners_w[upright].mean(dim=1)[:, 0:2]
-        settled[upright, 2] = corners_w[upright, :, 2].min(dim=1).values + 0.001
-        settled[upright, 3:7] = math_utils.quat_from_euler_xyz(flat, flat, yaw)[upright]
+        if self.corners is not None and upright_fraction > 0.0:
+            # Stand a share up on its tip, on whatever its lowest point was resting on.
+            corners_w = settled[:, None, :3] + math_utils.quat_apply(
+                settled[:, None, 3:7].expand(n, 8, 4).reshape(-1, 4), self.corners.repeat(n, 1)
+            ).view(n, 8, 3)
+            upright = rested & (torch.rand(n, device=env.device) < upright_fraction)
+            yaw = math_utils.sample_uniform(-math.pi, math.pi, (n,), device=env.device)
+            flat = torch.zeros_like(yaw)
+            settled[upright, 0:2] = corners_w[upright].mean(dim=1)[:, 0:2]
+            settled[upright, 2] = corners_w[upright, :, 2].min(dim=1).values + 0.001
+            settled[upright, 3:7] = math_utils.quat_from_euler_xyz(flat, flat, yaw)[upright]
         settled[~rested] = dropped[~rested]
         settled[~rested, 2] += self.PARK_HEIGHT
 
         set_reset_state(env, snapshot, all_ids, keys, is_relative=True)
         self.asset.write_root_pose_to_sim_index(root_pose=settled, env_ids=env_ids)
         self.asset.write_root_velocity_to_sim_index(root_velocity=zero[:n], env_ids=env_ids)
-
-
-class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
-    """Start the hand above a peg lying flat, lined up to pinch it from the top, with the fingers part closed.
-
-    The keypoint follows from the face the peg rests on: a peg on a wide face is pinched on its narrow faces and a
-    peg on a narrow face on its wide faces (``keypoint_for_down_axis``: the keypoint for the peg's x or y axis
-    pointing down). The hand points down with its closing axis along the keypoint's, at the keypoint's grasp point
-    raised by a height drawn uniformly up to ``max_height`` [m], but never lower than the fingertips allow: they hang
-    ``fingertip_depth`` [m] below the grasp point, so a peg lying with its ``rest_half_size`` [m] (x, y) half-thickness
-    down needs the hand that much higher for them to clear the support by ``fingertip_margin``. The driver angle is drawn uniformly between open and
-    the keypoint's touch angle, so the pads straddle the peg at any height. A ``grasp_fraction`` of the candidates
-    start at the grasp instead: the hand at that lowest height, the fingers drawn the same way, so that closing them
-    is all that is left before the lift.
-
-    Each candidate is then held still for ``settle_time_s`` with the arm and fingers pinned, and ``accepted`` says
-    whether the peg stayed put and the hand arrived at the commanded pose; :func:`pickup_start_accepted` hands that
-    to the reset bank.
-    """
-
-    def __init__(self, cfg: EventTermCfg, env: ManagerBasedEnv):
-        super().__init__(cfg, env)
-        # Result of each environment's latest candidate, and what it was drawn as (for probes).
-        self.accepted = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-        self.last = {
-            key: torch.zeros(env.num_envs, device=env.device)
-            for key in ("height", "theta", "peg_shift", "peg_turn", "hand_error", "hand_turn", "flat", "at_grasp")
-        }
-        self.down_axis = torch.zeros(env.num_envs, dtype=torch.long, device=env.device)  # 0: peg x down, 1: peg y down
-
-    def __call__(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor,
-        robot_ik_cfg: SceneEntityCfg,
-        held_asset_cfg: SceneEntityCfg,
-        keypoints: tuple[tuple[Offset, float], ...],
-        shares: tuple[float, ...],
-        gripper_grasp_offset: Offset,
-        gripper_coupling: dict[str, float],
-        reset_assets: tuple[str, ...],
-        keypoint_for_down_axis: tuple[int, int],
-        max_height: float,
-        fingertip_depth: float,
-        fingertip_margin: float,
-        rest_half_size: tuple[float, float],
-        grasp_fraction: float,
-        max_flat_tilt: float,
-        settle_time_s: float,
-        max_peg_shift: float,
-        max_peg_turn: float,
-        max_hand_error: float,
-        max_hand_turn: float,
-        pose_range: dict[str, tuple[float, float]] | None = None,  # unused: the hand's place follows from the peg
-        ik_iterations: int = 25,
-    ) -> None:
-        if isinstance(env_ids, slice):
-            env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
-        device, n = env.device, len(env_ids)
-        env_ids = self._seed_arm(env, env_ids)
-        ee_id = self.robot.find_bodies(robot_ik_cfg.body_names)[0][0]
-
-        # Which face the peg rests on: the peg axis (z) is level and one of its cross-section axes is vertical.
-        peg_quat = wp.to_torch(self.held.data.root_quat_w)[env_ids]
-        axis_z = {k: math_utils.quat_apply(peg_quat, torch.tensor(v, device=device).expand(n, 3))[:, 2] for k, v in
-                  (("x", (1.0, 0.0, 0.0)), ("y", (0.0, 1.0, 0.0)), ("z", (0.0, 0.0, 1.0)))}  # fmt: skip
-        down_axis = (axis_z["y"].abs() > axis_z["x"].abs()).long()
-        vertical = torch.where(down_axis == 1, axis_z["y"].abs(), axis_z["x"].abs())
-        flat = (axis_z["z"].abs() < math.sin(max_flat_tilt)) & (vertical > math.cos(max_flat_tilt))
-        choice = torch.tensor(keypoint_for_down_axis, device=device)[down_axis]
-        self.keypoint_samples[env_ids] = choice
-        self.down_axis[env_ids] = down_axis
-
-        half_down = torch.tensor(rest_half_size, device=device)[down_axis]
-        lowest = (fingertip_depth + fingertip_margin - half_down).clamp_min(0.0)
-        at_grasp = torch.rand(n, device=device) < grasp_fraction
-        height = torch.maximum(math_utils.sample_uniform(0.0, max_height, (n,), device=device), lowest)
-        height[at_grasp] = lowest[at_grasp]
-        theta = torch.zeros(n, device=device)
-        up = torch.tensor([0.0, 0.0, 1.0], device=device).expand(n, 3)
-        cmd_pos, cmd_quat = torch.zeros(n, 3, device=device), torch.zeros(n, 4, device=device)
-        hand_to_grasp = gripper_grasp_offset.quat_t(device).expand(n, -1)
-        for i, (grasp_offset, touch) in enumerate(keypoints):
-            sel = flat & (choice == i)
-            if not sel.any():
-                continue
-            grasp_pos, grasp_quat = (x[env_ids] for x in grasp_offset.apply(self.held))
-            closing = math_utils.quat_apply(grasp_quat, torch.tensor([0.0, 1.0, 0.0], device=device).expand(n, 3))
-            closing = closing - (closing * up).sum(dim=1, keepdim=True) * up  # level; the two faces are vertical
-            closing = torch.nn.functional.normalize(closing, dim=1)
-            closing = closing * torch.where(torch.rand(n, 1, device=device) < 0.5, -1.0, 1.0)  # either hand yaw fits
-            across = torch.cross(closing, up, dim=-1)
-            hand_quat = math_utils.quat_from_matrix(torch.stack([across, closing, up], dim=-1))
-            theta[sel] = torch.rand(int(sel.sum()), device=device) * touch
-            cmd_pos[sel] = (grasp_pos + height.unsqueeze(1) * up)[sel]
-            cmd_quat[sel] = math_utils.quat_mul(hand_quat, math_utils.quat_inv(hand_to_grasp))[sel]
-        ids = env_ids[flat]
-        if ids.numel() > 0:
-            self._solve_ik(ids, cmd_pos[flat], cmd_quat[flat], ik_iterations)
-            grasp_held_asset(env, ids, robot_ik_cfg, gripper_coupling, theta=theta[flat])
-
-        # Did the hand arrive, and does the peg stay put with the arm and fingers pinned for a moment.
-        ee_pos = wp.to_torch(self.robot.data.body_link_pos_w)[env_ids, ee_id]
-        ee_quat = wp.to_torch(self.robot.data.body_link_quat_w)[env_ids, ee_id]
-        hand_error = (ee_pos - cmd_pos).norm(dim=1)
-        hand_turn = math_utils.quat_error_magnitude(ee_quat, cmd_quat)
-        shift, turn = self._hold(env, env_ids, flat, reset_assets, settle_time_s)
-        ok = flat & (hand_error < max_hand_error) & (hand_turn < max_hand_turn)
-        ok &= (shift < max_peg_shift) & (turn < max_peg_turn)
-        self.accepted[env_ids] = ok
-        for key, value in dict(
-            height=height, theta=theta, peg_shift=shift, peg_turn=turn, hand_error=hand_error, hand_turn=hand_turn,
-            flat=flat.float(), at_grasp=at_grasp.float(),
-        ).items():  # fmt: skip
-            self.last[key][env_ids] = value
-
-    def _hold(
-        self,
-        env: ManagerBasedEnv,
-        env_ids: torch.Tensor,
-        run: torch.Tensor,
-        reset_assets: tuple[str, ...],
-        seconds: float,
-    ) -> tuple[torch.Tensor, torch.Tensor]:
-        """Step physics with the arm and fingers pinned; return how far the peg moved [m] and turned [rad].
-
-        Stepping advances every environment, and the others may hold unfinished or rejected candidates that the solver
-        cannot step, so all of them run a copy of one of the candidates, and every environment is restored afterwards,
-        the candidates to the state they were built in.
-        """
-        from ...newton_safety import clear_solver
-
-        n = len(env_ids)
-        all_ids = torch.arange(env.num_envs, device=env.device)
-        keys = list(reset_assets)
-        snapshot = get_reset_state(env, all_ids, keys, is_relative=True)
-        run_ids = run.nonzero(as_tuple=True)[0]  # candidates whose hand was placed
-        shift, turn = torch.zeros(n, device=env.device), torch.zeros(n, device=env.device)
-        shift[~run], turn[~run] = float("inf"), float("inf")
-        if run_ids.numel() == 0:
-            return shift, turn
-        source = run_ids[torch.randint(run_ids.numel(), (env.num_envs,), device=env.device)]
-        source[env_ids[run_ids]] = run_ids
-        start = wp.to_torch(self.held.data.root_state_w)[env_ids, :7].clone()
-        hold = wp.to_torch(self.robot.data.joint_pos)[env_ids][source].clone()
-        still = torch.zeros_like(hold)
-        set_reset_state(env, snapshot[env_ids][source], all_ids, keys, is_relative=True)
-        ticks_per_call = env.cfg.decimation if env.sim.backend_manager.handles_decimation() else 1
-        for _ in range(math.ceil(seconds / (env.physics_dt * ticks_per_call))):
-            self.robot.write_joint_position_to_sim(position=hold)
-            self.robot.write_joint_velocity_to_sim(velocity=still)
-            env.sim.step(render=False)
-        env.scene.update(dt=env.step_dt)
-        end = wp.to_torch(self.held.data.root_state_w)[env_ids, :7].clone()
-        finite = torch.isfinite(end).all(dim=1) & torch.isfinite(wp.to_torch(self.robot.data.joint_pos)[env_ids]).all(
-            dim=1
-        )
-        bad = torch.zeros(env.num_envs, dtype=torch.bool, device=env.device)
-        bad[env_ids] = ~finite
-        if bad.any():
-            clear_solver(env, bad)
-        shift = torch.where(finite, (end[:, :3] - start[:, :3]).norm(dim=1), torch.full_like(shift, float("inf")))
-        turn = torch.where(
-            finite, math_utils.quat_error_magnitude(end[:, 3:7], start[:, 3:7]), torch.full_like(turn, float("inf"))
-        )
-        set_reset_state(env, snapshot, all_ids, keys, is_relative=True)
-        shift[~run], turn[~run] = float("inf"), float("inf")
-        return shift, turn
-
-
-def pickup_start_accepted(env: ManagerBasedEnv, env_ids: torch.Tensor) -> torch.Tensor:
-    """Acceptance check: a start_pickup candidate's peg lies flat, stayed put, and its hand arrived (other families pass)."""
-    bank = env.event_manager.get_term_cfg("reset_positioning").func
-    chooser = bank.cfg.params["reset_term"].func
-    if "start_pickup" not in chooser.names:
-        return torch.ones(len(env_ids), dtype=torch.bool, device=env.device)
-    pickup = chooser.strategies["start_pickup"][-1].func
-    mine = chooser.term_samples[env_ids] == chooser.names.index("start_pickup")
-    return ~mine | pickup.accepted[env_ids]
 
 
 def grasp_held_asset(
@@ -794,8 +605,16 @@ def reset_held_asset_in_gripper(
     gripper_grasp_offset: Offset,
     held_asset_inhand_range: dict[str, tuple[float, float]] | None = None,
     symmetry_id: str | None = None,
+    grasp_frame_range: dict[str, tuple[float, float]] | None = None,
 ) -> None:
-    """Place the held grasp frame at the TCP with optional in-hand pose jitter."""
+    """Place the held grasp frame at the TCP with optional in-hand pose jitter.
+
+    ``held_asset_inhand_range`` moves the asset's root along the world axes and turns the asset about its root.
+    ``grasp_frame_range`` instead moves where the hand holds the asset: the asset's grasp frame is shifted along the
+    axes of the hand's grasp frame and turned about them, about the grasp point (x, y, z [m]; roll, pitch, yaw [rad]
+    about x, y, z). For a parallel gripper whose grasp frame has y along the closing direction, x, z and pitch keep
+    the asset's faces flat on the pads.
+    """
     if isinstance(env_ids, slice):
         env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
     robot = env.scene[holding_body_cfg.name]
@@ -805,8 +624,15 @@ def reset_held_asset_in_gripper(
     ee_pos = wp.to_torch(robot.data.body_link_pos_w)[env_ids, holding_body_cfg.body_ids].view(-1, 3)
     ee_quat = wp.to_torch(robot.data.body_link_quat_w)[env_ids, holding_body_cfg.body_ids].view(-1, 4)
     grasp_quat = gripper_grasp_offset.quat_t(env.device).expand(n, -1)
+    hand_pos, hand_quat = ee_pos, math_utils.quat_mul(ee_quat, grasp_quat)
+    if grasp_frame_range:
+        ranges = torch.tensor([grasp_frame_range.get(k, (0.0, 0.0)) for k in _POSE_KEYS], device=env.device)
+        draw = math_utils.sample_uniform(ranges[:, 0], ranges[:, 1], (n, 6), device=env.device)
+        hand_pos = hand_pos + math_utils.quat_apply(hand_quat, draw[:, 0:3])
+        turn = math_utils.quat_from_euler_xyz(draw[:, 3], draw[:, 4], draw[:, 5])
+        hand_quat = math_utils.quat_mul(hand_quat, turn)
     # rod root such that its grasp point sits at the TCP with the aligned orientation.
-    pos, quat = held_asset_graspable_offset.subtract(ee_pos, math_utils.quat_mul(ee_quat, grasp_quat))
+    pos, quat = held_asset_graspable_offset.subtract(hand_pos, hand_quat)
 
     rng = held_asset_inhand_range or {}
     ranges = torch.tensor([rng.get(k, (0.0, 0.0)) for k in _POSE_KEYS], device=env.device)
@@ -821,6 +647,23 @@ def reset_held_asset_in_gripper(
 
     held.write_root_pose_to_sim(torch.cat([pos, quat], dim=-1), env_ids=env_ids)
     held.write_root_velocity_to_sim(torch.zeros((n, 6), device=env.device), env_ids=env_ids)
+
+
+def relabel_by_symmetry(
+    env: ManagerBasedEnv, env_ids: torch.Tensor, asset_cfg: SceneEntityCfg, symmetry_id: str
+) -> None:
+    """Replace the asset's root pose by a random equivalent under its symmetry group, about the group's centre.
+
+    The asset fills the same space as before, so whatever was arranged around it (a hand on its grasp frame) stays
+    valid; only which of the equivalent root poses describes it changes. Placing the asset with ``symmetry_id`` before
+    the hand instead moves the grasp frame to the other end of a part whose grasp frame is off its centre.
+    """
+    if isinstance(env_ids, slice):
+        env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
+    asset = env.scene[asset_cfg.name]
+    pose = wp.to_torch(asset.data.root_state_w)[env_ids, :7]
+    pos, quat = sample_pose(pose[:, :3], pose[:, 3:7], symmetry_id)
+    asset.write_root_pose_to_sim(torch.cat([pos, quat], dim=-1), env_ids=env_ids)
 
 
 def beta_sampling_probs(
@@ -974,23 +817,10 @@ class reset_accumulator(ManagerTermBase):
 
         # Per-tag quotas for balanced precollection (even split, remainder to first tags).
         base = buffer_size // num_tags
-        tag_quotas = torch.full((num_tags,), base, dtype=torch.long, device=env.device)
-        tag_quotas[: buffer_size - base * num_tags] += 1
-        # The step that draws a grasp keypoint, for each tag whose strategy has one.
-        self._keypoint_terms = {
-            tag: step.func
-            for tag, name in enumerate(self.names)
-            for step in chooser.strategies[name]
-            if isinstance(step.func, reset_ee_pose_on_grasp_keypoint)
-        }
-        # (tags, keypoints) quotas: such a tag's quota is split by its keypoint shares, so the bank holds exactly
-        # those shares however many candidates of each keypoint pass the acceptance conditions.
-        num_keypoints = max([len(term.shares) for term in self._keypoint_terms.values()], default=1)
-        self._quotas = torch.zeros((num_tags, num_keypoints), dtype=torch.long, device=env.device)
-        self._quotas[:, 0] = tag_quotas
-        for tag, term in self._keypoint_terms.items():
-            edges = torch.round(torch.cumsum(term.shares, dim=0) / term.shares.sum() * tag_quotas[tag]).long()
-            self._quotas[tag, : len(edges)] = torch.diff(edges, prepend=edges.new_zeros(1))
+        self._quotas = torch.full((num_tags,), base, dtype=torch.long, device=env.device)
+        self._quotas[: buffer_size - base * num_tags] += 1
+        # Candidates drawn, candidates that passed every condition, and rejections by condition, per family.
+        self.precollect_report: dict = {}
 
     def _init_sampler(
         self,
@@ -1189,65 +1019,70 @@ class reset_accumulator(ManagerTermBase):
         self.buffer.set_tag_names(reset_term.func.names)
         pbar = tqdm(total=self.buffer.max_size, desc="reset_accumulator")
         stalled_batches = 0
+        num_tags = len(reset_term.func.names)
         rejected = {
-            name: torch.zeros(len(reset_term.func.names), dtype=torch.long, device=env.device)
-            for name in self.acceptance_conditions
+            name: torch.zeros(num_tags, dtype=torch.long, device=env.device) for name in self.acceptance_conditions
         }
+        drawn = torch.zeros(num_tags, dtype=torch.long, device=env.device)
+        passed = torch.zeros(num_tags, dtype=torch.long, device=env.device)
+
+        def report(**extra) -> dict:
+            names = reset_term.func.names
+            counts = torch.bincount(self.buffer.tags[: len(self.buffer)], minlength=num_tags)
+            return {
+                "accepted_per_family": dict(zip(names, counts.tolist())),
+                "candidates_per_family": dict(zip(names, drawn.tolist())),
+                "passed_per_family": dict(zip(names, passed.tolist())),
+                "rejections_by_condition": {
+                    name: dict(zip(names, values.tolist())) for name, values in rejected.items()
+                },
+                **extra,
+            }
+
         while not self.buffer.is_full:
             prev = len(self.buffer)
-            # Generate fresh candidates (chooser -> strategy chains incl. gripper close).
+            # Generate fresh candidates (chooser -> strategy chains incl. the finger opening).
             reset_term.func(env, all_ids, **reset_term.params)
             if self.readback_asset_pair is not None:
                 validate_asset_pair_reset_readback(env, all_ids, self.readback_asset_pair, self.readback_min_separation)
             # AND together every acceptance condition's bool mask.
             valid = torch.ones(env.num_envs, dtype=torch.bool, device=env.device)
             candidate_tags = reset_term.func.term_samples[all_ids]
-            candidate_keypoints = torch.zeros_like(candidate_tags)
-            for tag, term in self._keypoint_terms.items():
-                candidate_keypoints[candidate_tags == tag] = term.keypoint_samples[candidate_tags == tag]
+            drawn += torch.bincount(candidate_tags, minlength=num_tags)
             for name, analyzer in self.acceptance_conditions.items():
                 accepted = analyzer(env, all_ids)
-                rejected[name] += torch.bincount(candidate_tags[~accepted], minlength=len(reset_term.func.names))
+                rejected[name] += torch.bincount(candidate_tags[~accepted], minlength=num_tags)
                 valid &= accepted
+            passed += torch.bincount(candidate_tags[valid], minlength=num_tags)
             valid_ids = all_ids[valid]
             if valid_ids.numel() > 0:
-                tags, keypoints = candidate_tags[valid], candidate_keypoints[valid]
+                tags = candidate_tags[valid]
                 states = get_reset_state(env, valid_ids, self.reset_assets, is_relative=True)
-                # Balanced: keep only up to the remaining quota of each (tag, keypoint) cell.
+                # Balanced: keep only up to the remaining quota of each family.
                 if self.balanced:
-                    filled, num_keypoints = len(self.buffer), self._quotas.shape[1]
-                    stored = self.buffer.tags[:filled] * num_keypoints + self.buffer.keypoints[:filled]
-                    counts = torch.bincount(stored, minlength=self._quotas.numel())
-                    remaining = (self._quotas.flatten() - counts).clamp_min(0)
-                    cells = tags * num_keypoints + keypoints
+                    counts = torch.bincount(self.buffer.tags[: len(self.buffer)], minlength=num_tags)
+                    remaining = (self._quotas - counts).clamp_min(0)
                     keep = torch.zeros(tags.numel(), dtype=torch.bool, device=env.device)
-                    for cell in range(self._quotas.numel()):
-                        pos = (cells == cell).nonzero(as_tuple=True)[0]
-                        keep[pos[: int(remaining[cell])]] = True
-                    states, tags, keypoints = states[keep], tags[keep], keypoints[keep]
+                    for tag in range(num_tags):
+                        pos = (tags == tag).nonzero(as_tuple=True)[0]
+                        keep[pos[: int(remaining[tag])]] = True
+                    states, tags = states[keep], tags[keep]
                 start, n = self.buffer.add(states)
                 if n > 0:
                     slot_idx = torch.arange(start, start + n, device=env.device)
                     self.buffer.set_tags(slot_idx, tags[:n])
-                    self.buffer.keypoints[slot_idx] = keypoints[:n]
             pbar.update(len(self.buffer) - prev)
             stalled_batches = stalled_batches + 1 if len(self.buffer) == prev else 0
             if stalled_batches >= self.precollect_max_stalled_batches:
-                counts = torch.bincount(self.buffer.tags[: len(self.buffer)], minlength=len(reset_term.func.names))
-                report = {
-                    "accepted_per_family": dict(zip(reset_term.func.names, counts.tolist())),
-                    "rejections_by_condition": {
-                        name: dict(zip(reset_term.func.names, values.tolist())) for name, values in rejected.items()
-                    },
-                    "consecutive_stalled_batches": stalled_batches,
-                    "incomplete": True,
-                }
+                stalled = report(consecutive_stalled_batches=stalled_batches, incomplete=True)
                 if self.precollect_save_path:
                     partial = Path(self.precollect_save_path + ".partial.pt")
                     self.buffer.save(str(partial))
-                    partial.with_suffix(partial.suffix + ".json").write_text(json.dumps(report, indent=2))
+                    partial.with_suffix(partial.suffix + ".json").write_text(json.dumps(stalled, indent=2))
                 pbar.close()
-                raise RuntimeError(f"Reset precollection stalled; no acceptance criteria relaxed: {report}")
+                raise RuntimeError(f"Reset precollection stalled; no acceptance criteria relaxed: {stalled}")
+        self.precollect_report = report()
+        print("RESET_BANK_ACCEPTANCE " + json.dumps(self.precollect_report), flush=True)
         pbar.close()
         self.precollecting_phase = False
 

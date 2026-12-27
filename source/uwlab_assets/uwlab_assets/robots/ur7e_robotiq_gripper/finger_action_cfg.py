@@ -5,6 +5,8 @@
 
 from __future__ import annotations
 
+from collections.abc import Callable
+
 from isaaclab.envs.mdp.actions.actions_cfg import BinaryJointPositionActionCfg
 from isaaclab.utils import configclass
 
@@ -25,3 +27,7 @@ class RateLimitedBinaryJointPositionActionCfg(BinaryJointPositionActionCfg):
 
     clamped_margin: float = 0.15
     """A joint this close to the close command [rad] at reset starts its target at the close command."""
+
+    clamped_fn: Callable | None = None
+    """Called at reset as ``clamped_fn(env, env_ids)`` and returns one bool per environment: True also starts the
+    target at the close command, at whatever opening the reset left the joint."""

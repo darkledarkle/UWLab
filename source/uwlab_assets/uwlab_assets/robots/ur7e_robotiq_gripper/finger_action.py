@@ -27,7 +27,8 @@ class RateLimitedBinaryJointPositionAction(BinaryJointPositionAction):
     then moves at the speed limit. Call it once per physics step (the backend must not handle the decimation itself).
 
     On reset the target starts where the reset left the joint. A joint within ``clamped_margin`` of the close command
-    is taken to be clamped on the held asset and starts at the close command, so its grip force does not fade.
+    is taken to be clamped on the held asset and starts at the close command, so its grip force does not fade; so
+    does any environment ``clamped_fn`` names, at whatever opening.
     """
 
     cfg: actions_cfg.RateLimitedBinaryJointPositionActionCfg
@@ -60,6 +61,9 @@ class RateLimitedBinaryJointPositionAction(BinaryJointPositionAction):
             env_ids = slice(None)
         joint_pos = wp.to_torch(self._asset.data.joint_pos)[env_ids][:, self._joint_ids_t]
         clamped = (joint_pos - self._close_command).abs() <= self.cfg.clamped_margin
+        if self.cfg.clamped_fn is not None:
+            ids = torch.arange(self.num_envs, device=self.device)[env_ids]
+            clamped = clamped | self.cfg.clamped_fn(self._env, ids).view(-1, 1)
         self._target[env_ids] = torch.where(clamped, self._close_command.expand_as(joint_pos), joint_pos)
         low, high = self.cfg.speed_limit_scale_range
         scale = torch.empty_like(joint_pos[:, :1]).uniform_(low, high)
