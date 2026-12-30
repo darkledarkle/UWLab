@@ -1,0 +1,68 @@
+# Copyright (c) 2024-2026, The UW Lab Project Developers. (https://github.com/uw-lab/UWLab/blob/main/CONTRIBUTORS.md).
+# All Rights Reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""CPU checks of which speed levers the RGB task and its -Optimized copy turn on."""
+
+from argparse import Namespace
+
+import gymnasium as gym
+
+import pytest
+
+import uwlab_tasks  # noqa: F401
+from uwlab_tasks.manager_based.manipulation.nist.utils.levers import LEVERS, resolve_levers
+
+STOCK = "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-v0"
+OPTIMIZED = "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-Optimized-v0"
+
+
+def _resolve(task, **given):
+    args = Namespace(task=task, **{**dict.fromkeys(LEVERS), **given})
+    line = resolve_levers(args, gym.spec(task).kwargs.get("default_levers"))
+    return {name: getattr(args, name) for name in LEVERS}, line
+
+
+def test_stock_task_turns_nothing_on():
+    values, line = _resolve(STOCK)
+    assert values == LEVERS
+    assert line == f"LEVERS_ACTIVE task={STOCK} none"
+
+
+def test_optimized_task_turns_on_exactly_its_levers():
+    values, line = _resolve(OPTIMIZED)
+    assert values == {
+        "skip_frozen_view_render": True,
+        "dino_conv_backend": "triton",
+        "dino_fp16_accumulate": True,
+        "ppo_packed_projections": True,
+        "ppo_tiny_attention": True,
+        "ppo_tf32": True,
+    }
+    assert line.split()[2:] == [
+        "skip_frozen_view_render",
+        "dino_conv_backend=triton",
+        "dino_fp16_accumulate",
+        "ppo_packed_projections",
+        "ppo_tiny_attention",
+        "ppo_tf32",
+    ]
+
+
+def test_command_line_wins():
+    values, line = _resolve(OPTIMIZED, ppo_tf32=False, dino_conv_backend="cudnn")
+    assert values["ppo_tf32"] is False and values["ppo_tiny_attention"] is True
+    assert "ppo_tf32" not in line and "conv_backend" not in line
+    assert _resolve(STOCK, ppo_tiny_attention=True)[0]["ppo_tiny_attention"] is True
+
+
+def test_optimized_is_the_same_task_otherwise():
+    stock, optimized = gym.spec(STOCK), gym.spec(OPTIMIZED)
+    assert optimized.entry_point == stock.entry_point
+    assert {key: value for key, value in optimized.kwargs.items() if key != "default_levers"} == stock.kwargs
+
+
+def test_unknown_lever_is_rejected():
+    with pytest.raises(ValueError, match="Unknown default levers"):
+        resolve_levers(Namespace(task=STOCK), {"solver": "world"})
