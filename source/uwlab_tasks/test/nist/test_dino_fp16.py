@@ -168,3 +168,16 @@ def test_compile_that_never_asks_for_the_accumulator_falls_back(capsys):
     x = torch.ones(2, 3, dtype=torch.bfloat16)
     assert torch.equal(term.encode(x), stock(x)) and term.encode == stock
     assert "DINO_FP16_ACCUMULATE=false reason=Inductor compiled the float16 backbone without" in capsys.readouterr().out
+
+
+def test_compile_uses_the_given_options():
+    """A convolution backend choice reaches the float16 compile."""
+    term, seen = _term(), {}
+
+    def compile(fn, **kwargs):
+        seen.update(kwargs)
+        return fn
+
+    options = {"options": {"max_autotune_conv_backends": "TRITON"}}
+    dino_fp16.install(term, compile=compile, check=lambda term: None, compile_options=options)
+    assert seen == {"dynamic": True, **options}

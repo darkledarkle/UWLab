@@ -100,9 +100,9 @@ class dino_patch_features(ManagerTermBase):
         self.debug_images: list[torch.Tensor] | None = [] if cfg.params.get("keep_images") else None
         if cfg.params.get("fp16_accumulate"):
             # Opt-in and fragile (private Inductor internals); replaces ``self.encode`` or leaves it alone.
-            from .dino_fp16 import install
+            from .dino_fp16 import COMPILE_MODE, install
 
-            install(self)
+            install(self, compile_options=compile_kwargs(COMPILE_MODE, conv_backend))
 
     def reset(self, env_ids=None) -> None:
         if self.exposure:
