@@ -112,7 +112,7 @@ def _cache_hits() -> int:
     return int(counters["inductor"]["fxgraph_cache_hit"])
 
 
-def install(term, compile=torch.compile, check=unsupported_reason) -> bool:
+def install(term, compile=torch.compile, check=unsupported_reason, compile_options: dict | None = None) -> bool:
     """Make ``term`` encode with a float16 backbone that accumulates in float16. Call before its first forward.
 
     Prints ``DINO_FP16_ACCUMULATE=true``, or ``=false reason=...`` and returns False with ``term`` untouched. The
@@ -125,6 +125,8 @@ def install(term, compile=torch.compile, check=unsupported_reason) -> bool:
         term: The feature term, with ``model`` (the backbone) and ``encode`` (its stock encoder).
         compile: ``torch.compile``; a stand-in for tests.
         check: ``unsupported_reason``; a stand-in for tests.
+        compile_options: ``torch.compile`` arguments for the float16 backbone, from :func:`~.dino.compile_kwargs`, so
+            that a convolution backend choice applies to it too. Default: ``COMPILE_MODE`` alone.
     """
     reason = check(term)
     if reason is not None:
@@ -132,7 +134,7 @@ def install(term, compile=torch.compile, check=unsupported_reason) -> bool:
         return False
     stock = term.encode
     half = copy.deepcopy(term.model).half()
-    forward = compile(half.forward_features, mode=COMPILE_MODE, dynamic=True)
+    forward = compile(half.forward_features, dynamic=True, **(compile_options or {"mode": COMPILE_MODE}))
     state = {"first": True}
 
     def encode(x: torch.Tensor) -> torch.Tensor:
