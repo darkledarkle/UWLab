@@ -38,14 +38,35 @@ gym.register(
     },
 )
 
+_POMDP_RGB_KWARGS = {
+    "env_cfg_entry_point": f"{__name__}.rectangular_peg_pomdp_rgb_env_cfg:NISTRectangularPeg16PomdpRGBEnvCfg",
+    "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:NISTPomdpRGBPPORunnerCfg",
+    "reset_bank_task": "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-v0",  # same resets and physics
+}
+
 gym.register(
     id="UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-v0",
     entry_point="uwlab_tasks.manager_based.manipulation.newton_env:AssemblyNewtonEnv",
     disable_env_checker=True,
+    kwargs=dict(_POMDP_RGB_KWARGS),
+)
+
+# The same environment and agent, with the training entry point's speed levers on by default (see utils/levers.py).
+# None of them changes physics or the rendered image; the DINO features and the PPO update differ slightly.
+gym.register(
+    id="UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-Optimized-v0",
+    entry_point="uwlab_tasks.manager_based.manipulation.newton_env:AssemblyNewtonEnv",
+    disable_env_checker=True,
     kwargs={
-        "env_cfg_entry_point": f"{__name__}.rectangular_peg_pomdp_rgb_env_cfg:NISTRectangularPeg16PomdpRGBEnvCfg",
-        "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:NISTPomdpRGBPPORunnerCfg",
-        "reset_bank_task": "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-v0",  # same resets and physics
+        **_POMDP_RGB_KWARGS,
+        "default_levers": {
+            "skip_frozen_view_render": True,
+            "dino_conv_backend": "triton",
+            "dino_fp16_accumulate": True,
+            "ppo_packed_projections": True,
+            "ppo_tiny_attention": True,
+            "ppo_tf32": True,
+        },
     },
 )
 
