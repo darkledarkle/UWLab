@@ -14,6 +14,7 @@ import traceback
 
 # Kit forks during startup; multithreaded BLAS initialization can deadlock that fork.
 os.environ.setdefault("OPENBLAS_NUM_THREADS", "1")
+from contextlib import ExitStack
 from pathlib import Path
 
 from isaaclab.app import add_launcher_args, launch_simulation
@@ -47,10 +48,49 @@ parser.add_argument("--resume", type=Path, help="Checkpoint with actor, critic, 
 parser.add_argument("--save_interval", type=int, default=200)
 parser.add_argument(
     "--skip_frozen_view_render",
-    action="store_true",
+    action=argparse.BooleanOptionalAction,
     help=(
         "During training, do not render Newton Warp camera views whose frame is frozen this step (intermittent vision"
         " configs); the DINO features are unchanged. Reset-bank collection and the first reset render in full"
+    ),
+)
+parser.add_argument(
+    "--dino_conv_backend",
+    choices=("cudnn", "triton", "triton-gemm"),
+    help=(
+        "Kernels the DINO compile may use. triton: a generated kernel for the patch convolution, so cuDNN does not"
+        " search its algorithms again at every new live batch size; triton-gemm: generated kernels for the linear"
+        " layers too. Default cudnn: autotuning picks cuDNN/cuBLAS or generated kernels from its timings"
+    ),
+)
+parser.add_argument(
+    "--dino_fp16_accumulate",
+    action=argparse.BooleanOptionalAction,
+    help=(
+        "Run the DINO backbone in float16 with compiled matrix multiplications that accumulate in float16 (faster on"
+        " cards with a double-rate float16 path, e.g. RTX 3090 Ti). Features differ slightly from stock (token cosine"
+        " about 0.9999). Patches private torch internals; falls back to the stock backbone if they do not match"
+    ),
+)
+parser.add_argument(
+    "--ppo_packed_projections",
+    action=argparse.BooleanOptionalAction,
+    help="PPO update: split each attention layer's packed projection with one unbind. Bit-identical to stock",
+)
+parser.add_argument(
+    "--ppo_tiny_attention",
+    action=argparse.BooleanOptionalAction,
+    help=(
+        "PPO update: float32 Triton kernel for the actor's 4x64 and 11x11 attention shapes. Not bit-identical: differs"
+        " from stock by about as much as stock changes when its attention backend is switched"
+    ),
+)
+parser.add_argument(
+    "--ppo_tf32",
+    action=argparse.BooleanOptionalAction,
+    help=(
+        "PPO update: allow TF32 matrix multiplications and convolutions, restored after each update. Changes the"
+        " update's arithmetic (loss terms differ by percents over a few updates)"
     ),
 )
 parser.add_argument("--output", type=Path, default=Path("logs/nist"))
@@ -72,9 +112,12 @@ from isaaclab.utils.io import dump_yaml
 from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
 from isaaclab_tasks.utils import load_cfg_from_registry, parse_env_cfg
 
+from uwlab_rl.rsl_rl.attention_levers import ppo_attention_levers
 from uwlab_rl.rsl_rl.runner import AtomicOnPolicyRunner
+from uwlab_rl.rsl_rl.update_tf32 import ppo_tf32
 
 import uwlab_tasks  # noqa: F401
+from uwlab_tasks.manager_based.manipulation.nist.utils.levers import resolve_levers
 from uwlab_tasks.manager_based.manipulation.nist.utils.training import rank_layout, size_collision_buffers
 
 
@@ -193,14 +236,23 @@ def main(cfg):
         if args.resume:
             print(f"SGS_RESUMED next_iteration={done}", flush=True)
         remaining = args.max_iterations - done
-        if remaining > 0 and args.skip_frozen_view_render:
-            # Installed only here: bank collection and the resets above read the cameras in full.
-            from uwlab_tasks.manager_based.manipulation.nist.utils.frozen_view_render import skip_frozen_view_render
+        if remaining > 0:
+            with ExitStack() as levers:
+                if args.skip_frozen_view_render:
+                    # Installed only here: bank collection and the resets above read the cameras in full.
+                    from uwlab_tasks.manager_based.manipulation.nist.utils.frozen_view_render import (
+                        skip_frozen_view_render,
+                    )
 
-            with skip_frozen_view_render(env.unwrapped, runner, report_interval=agent.save_interval):
+                    levers.enter_context(
+                        skip_frozen_view_render(env.unwrapped, runner, report_interval=agent.save_interval)
+                    )
+                # Each prints its state; a lever that is off leaves the algorithm untouched.
+                levers.enter_context(
+                    ppo_attention_levers(runner.alg, args.ppo_packed_projections, args.ppo_tiny_attention)
+                )
+                levers.enter_context(ppo_tf32(runner.alg, args.ppo_tf32))
                 runner.learn(num_learning_iterations=remaining, init_at_random_ep_len=True)
-        elif remaining > 0:
-            runner.learn(num_learning_iterations=remaining, init_at_random_ep_len=True)
         for model in (runner.alg.actor, runner.alg.critic):
             if not all(torch.isfinite(p).all() for p in model.parameters()):
                 raise RuntimeError("Nonfinite trained parameters")
@@ -220,6 +272,8 @@ def main(cfg):
 
 if args.max_iterations < 1 or args.save_interval < 1:
     raise ValueError("Iterations and save interval must be positive")
+# Flags left unset take the task's registered default (the -Optimized tasks register their levers), else stock.
+print(resolve_levers(args, gym.spec(args.task).kwargs.get("default_levers")), flush=True)
 if int(os.environ.get("WORLD_SIZE", "1")) > 1:
     args.device = f"cuda:{int(os.environ['LOCAL_RANK'])}"
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
@@ -231,6 +285,21 @@ if args.vision_configs:
         raise ValueError(f"Unknown vision configs {sorted(unknown)}; choose from {sorted(degradation['weights'])}")
     degradation["weights"] = {name: 1.0 for name in chosen}
     print(f"VISION_CONFIGS {chosen}", flush=True)
+dino_features = getattr(getattr(cfg.observations, "dino", None), "features", None)
+dino_term = getattr(getattr(dino_features, "func", None), "__name__", None) == "dino_patch_features"
+if args.dino_conv_backend:
+    if not dino_term:
+        raise ValueError(f"--dino_conv_backend: {args.task} has no DINO feature term observations.dino.features")
+    dino_features.params["conv_backend"] = args.dino_conv_backend
+if not args.dino_fp16_accumulate:
+    print("DINO_FP16_ACCUMULATE=false reason=not requested", flush=True)
+elif args.collect_only:
+    print("DINO_FP16_ACCUMULATE=false reason=--collect_only does not train", flush=True)
+elif not dino_term:
+    print("DINO_FP16_ACCUMULATE=false reason=the task has no DINO feature term observations.dino.features", flush=True)
+else:
+    # The term swaps its encoder when it is built, before its first forward; it prints the lever's state itself.
+    dino_features.params["fp16_accumulate"] = True
 print(f"SGS_COLLISION_CAPACITY triangle_pairs={size_collision_buffers(cfg)}", flush=True)
 with launch_simulation(cfg, args):
     main(cfg)

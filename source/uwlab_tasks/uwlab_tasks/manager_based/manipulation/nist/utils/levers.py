@@ -1,0 +1,37 @@
+# Copyright (c) 2024-2026, The UW Lab Project Developers. (https://github.com/uw-lab/UWLab/blob/main/CONTRIBUTORS.md).
+# All Rights Reserved.
+#
+# SPDX-License-Identifier: BSD-3-Clause
+
+"""Per-task defaults for the training entry point's speed levers.
+
+A task opts in by registering ``default_levers`` (flag name to value) in its gym kwargs. A flag given on the command
+line wins over the task's default; a task without ``default_levers`` runs with every lever off.
+"""
+
+LEVERS = {
+    "skip_frozen_view_render": False,
+    "dino_conv_backend": None,
+    "dino_fp16_accumulate": False,
+    "ppo_packed_projections": False,
+    "ppo_tiny_attention": False,
+    "ppo_tf32": False,
+}
+"""Every lever's flag name and its value when neither the command line nor the task sets it."""
+
+
+def resolve_levers(args, defaults: dict | None) -> str:
+    """Fill the lever flags of ``args`` that are still None and return the start-up line naming the active ones."""
+    defaults = defaults or {}
+    if unknown := sorted(set(defaults) - set(LEVERS)):
+        raise ValueError(f"Unknown default levers {unknown}; choose from {sorted(LEVERS)}")
+    active = []
+    for name, off in LEVERS.items():
+        value = getattr(args, name)
+        if value is None:
+            value = defaults.get(name, off)
+            setattr(args, name, value)
+        # "cudnn" is the stock compile.
+        if value and value != "cudnn":
+            active.append(name if value is True else f"{name}={value}")
+    return f"LEVERS_ACTIVE task={args.task} {' '.join(active) or 'none'}"
