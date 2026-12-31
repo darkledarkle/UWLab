@@ -51,6 +51,20 @@ gym.register(
     kwargs=dict(_POMDP_RGB_KWARGS),
 )
 
+_OPTIMIZED_LEVERS = {
+    "skip_frozen_view_render": True,
+    "skip_occluded_rays": True,
+    "low_res_blurred_render": True,
+    "disable_render_textures": True,
+    "shadows_near_table_only": True,
+    "side_camera_half_rate": True,
+    "dino_conv_backend": "triton",
+    "dino_fp16_accumulate": True,
+    "ppo_packed_projections": True,
+    "ppo_tiny_attention": True,
+    "expandable_segments": True,
+}
+
 # The same environment and agent, with the training entry point's speed levers on by default (see utils/levers.py).
 # None of them changes physics. The image, the DINO features and the PPO update differ from stock.
 gym.register(
@@ -59,21 +73,29 @@ gym.register(
     disable_env_checker=True,
     kwargs={
         **_POMDP_RGB_KWARGS,
-        "default_levers": {
-            "skip_frozen_view_render": True,
-            "skip_occluded_rays": True,
-            "low_res_blurred_render": True,
-            "disable_render_textures": True,
-            "shadows_near_table_only": True,
-            "side_camera_half_rate": True,
-            "dino_conv_backend": "triton",
-            "dino_fp16_accumulate": True,
-            "ppo_packed_projections": True,
-            "ppo_tiny_attention": True,
-            "expandable_segments": True,
-        },
+        "default_levers": _OPTIMIZED_LEVERS,
     },
 )
+
+# Collect on the state ID and replay that geometry's bank on either RGB variant.
+for _part, _config in (("Keyed", "Keyed"), ("Plain-Round", "PlainRound")):
+    _base = f"UW-{_part}-Peg-Insert-Ur7e-Pomdp"
+    _module = f"{__name__}.keyed_peg_env_cfg"
+    _variants = [("", "", {}), ("-RGB", "RGB", {})]
+    if _part == "Keyed":
+        _variants.append(("-RGB-Optimized", "RGB", _OPTIMIZED_LEVERS))
+    for _suffix, _rgb, _levers in _variants:
+        gym.register(
+            id=f"{_base}{_suffix}-v0",
+            entry_point="uwlab_tasks.manager_based.manipulation.newton_env:AssemblyNewtonEnv",
+            disable_env_checker=True,
+            kwargs={
+                "env_cfg_entry_point": f"{_module}:{_config}Peg{_rgb}EnvCfg",
+                "rsl_rl_cfg_entry_point": f"{__name__}.agents.rsl_rl_ppo_cfg:NISTPomdp{_rgb}PPORunnerCfg",
+                **({"reset_bank_task": f"{_base}-v0"} if _rgb else {}),
+                **({"default_levers": _levers} if _levers else {}),
+            },
+        )
 
 for _task in ("Rod", "Gear", "Nut"):
     gym.register(

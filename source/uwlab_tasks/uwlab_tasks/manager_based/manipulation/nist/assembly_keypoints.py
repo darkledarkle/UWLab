@@ -132,6 +132,23 @@ ROD_16MM = ObjectGeometryCfg(
     grasp_offset=Offset(pos=(0.0, 0.0, 0.010)),  # 10 mm above center
 )
 
+# Collision-profile dimensions in metres, matching the generated keyed insertion assets.
+KEYED_BORE_RADIUS = 0.00825
+KEYED_SLOT_HALF_WIDTH = 0.003
+KEYED_SLOT_REACH = 0.0125
+KEYED_MOUTH_CHAMFER = 0.0004
+
+# The keyed and control boards have their root at the centre of the top face.
+KEYED_PEG_BOARD = ObjectGeometryCfg(assembled_offset=Offset(pos=(0.0, 0.0, -0.028)))
+KEYED_PEG = ObjectGeometryCfg(
+    symmetry_id="nist_keyed_peg",
+    bottom_offset=Offset(pos=(0.0, 0.0, -0.026)),
+    assembled_offset=Offset(pos=(0.0, 0.0, -0.026)),
+    grasp_offset=Offset(pos=(0.0, 0.0, 0.0185), quat=(0.0, 0.0, 1.0, 0.0)),
+    grasp_touch_theta_newton=0.67974,  # 12 mm flats, 5 micrometres of pad clearance
+)
+PLAIN_PEG = KEYED_PEG.replace(symmetry_id="nist_plain_peg")
+
 RECTANGULAR_PEG_16MM = ObjectGeometryCfg(
     symmetry_id="nist_rect",
     bottom_offset=Offset(pos=(0.0, 0.0, 0.0)),

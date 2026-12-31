@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 
 import warp as wp
 from isaaclab.managers import ManagerTermBase
+from isaaclab.utils.math import quat_apply
 
 from . import task
 
@@ -85,9 +86,15 @@ def assembled_success(env: ManagerBasedRLEnv, context: str = "progress_context")
     return env.termination_manager.get_term_cfg(context).func.is_success
 
 
-def rod_out_of_bound(env: ManagerBasedRLEnv, bounds: dict[str, tuple[float, float]]) -> torch.Tensor:
-    """Check whether the rod root leaves the environment-local workspace."""
-    p = wp.to_torch(env.scene["rod"].data.root_pos_w) - env.scene.env_origins
+def rod_out_of_bound(
+    env: ManagerBasedRLEnv, bounds: dict[str, tuple[float, float]], tip_offset_z: float = 0.0,
+) -> torch.Tensor:
+    """Check the rod tip against fixed workspace bounds, accounting for a midpoint-origin asset."""
+    rod = env.scene["rod"].data
+    p = wp.to_torch(rod.root_pos_w) - env.scene.env_origins
+    if tip_offset_z:
+        offset = p.new_tensor([0.0, 0.0, tip_offset_z]).expand_as(p)
+        p = p + quat_apply(wp.to_torch(rod.root_quat_w), offset)
     out = torch.zeros(p.shape[0], dtype=torch.bool, device=p.device)
     for i, key in enumerate(("x", "y", "z")):
         lo, hi = bounds.get(key, (-1e9, 1e9))

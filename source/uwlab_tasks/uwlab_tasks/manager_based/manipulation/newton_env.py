@@ -39,6 +39,7 @@ class AssemblyNewtonEnv(ManagerBasedRLEnv):
     """Scope the substep clamp and observation recovery to this environment instance."""
 
     def __init__(self, cfg: "ManagerBasedRLEnvCfg", **kwargs):
+        self._averaged_wrist_sources = []
         # A task may pin the TF32 matmul mode its policies were trained under (None: keep the process setting).
         allow_tf32 = getattr(cfg, "physics_allow_tf32", None)
         if allow_tf32 is not None:
@@ -144,6 +145,8 @@ class AssemblyNewtonEnv(ManagerBasedRLEnv):
         manager.register_post_solver_substep_callback(clamp_after_substep)
 
     def step(self, actions: torch.Tensor) -> "VecEnvStepReturn":
+        for source in self._averaged_wrist_sources:
+            source.begin_step()
         obs, reward, terminated, truncated, extras = super().step(actions)
         bad = ~torch.isfinite(reward)
         for value in obs.values():
@@ -195,3 +198,8 @@ class AssemblyNewtonEnv(ManagerBasedRLEnv):
                 flush=True,
             )
         return obs, reward, terminated, truncated, extras
+
+    def close(self):
+        while self._averaged_wrist_sources:
+            self._averaged_wrist_sources.pop().close()
+        super().close()
