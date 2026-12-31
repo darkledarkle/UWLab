@@ -22,6 +22,8 @@ LEVERS = {
     "ppo_tiny_attention": False,
     "ppo_tf32": False,
     "expandable_segments": False,
+    "solver": "stock",
+    "wide_contact_kernel": False,
 }
 """Every lever's flag name and its value when neither the command line nor the task sets it."""
 
@@ -37,8 +39,8 @@ def resolve_levers(args, defaults: dict | None) -> str:
         if value is None:
             value = defaults.get(name, off)
             setattr(args, name, value)
-        # "cudnn" is the stock compile.
-        if value and value != "cudnn":
+        # "cudnn" is the stock compile and "stock" the stock solve.
+        if value and value not in ("cudnn", "stock"):
             active.append(name if value is True else f"{name}={value}")
     return f"LEVERS_ACTIVE task={args.task} {' '.join(active) or 'none'}"
 

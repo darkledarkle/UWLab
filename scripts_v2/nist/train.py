@@ -124,6 +124,23 @@ parser.add_argument(
         " update's arithmetic (loss terms differ by percents over a few updates)"
     ),
 )
+parser.add_argument(
+    "--solver",
+    choices=("stock", "world"),
+    help=(
+        "Physics constraint solve. world: one GPU thread block per world runs that world's Newton loop. Same"
+        " equations and tolerances, not bit-identical (float32 summation order); falls back to stock with a warning"
+        " if the model does not match its guard"
+    ),
+)
+parser.add_argument(
+    "--wide_contact_kernel",
+    action=argparse.BooleanOptionalAction,
+    help=(
+        "Physics: launch Newton's mesh-triangle contact kernel with twice the threads. Same triangle pairs and"
+        " contact arithmetic; the order contacts reach the reducer can differ"
+    ),
+)
 parser.add_argument("--output", type=Path, default=Path("logs/nist"))
 parser.add_argument(
     "--physics_evidence_dir",
@@ -158,6 +175,7 @@ from uwlab_rl.rsl_rl.update_tf32 import ppo_tf32
 
 import uwlab_tasks  # noqa: F401
 from uwlab_tasks.manager_based.manipulation.nist.utils.levers import apply_render_levers, resolve_levers
+from uwlab_tasks.manager_based.manipulation.nist.utils.physics_levers import physics_levers
 from uwlab_tasks.manager_based.manipulation.nist.utils.table_shadows import shadows_near_table_only
 from uwlab_tasks.manager_based.manipulation.nist.utils.training import rank_layout, size_collision_buffers
 
@@ -296,6 +314,8 @@ def main(cfg):
                             skip_frozen=args.skip_frozen_view_render,
                         )
                     )
+                # Installed only here, as for the render skip: the resets above ran on the stock kernels.
+                levers.enter_context(physics_levers(env.unwrapped, args.solver, args.wide_contact_kernel))
                 # Each prints its state; a lever that is off leaves the algorithm untouched.
                 levers.enter_context(
                     ppo_attention_levers(runner.alg, args.ppo_packed_projections, args.ppo_tiny_attention)

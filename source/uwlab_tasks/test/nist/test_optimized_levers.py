@@ -48,6 +48,8 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "ppo_tiny_attention": True,
         "ppo_tf32": False,
         "expandable_segments": True,
+        "solver": "world",
+        "wide_contact_kernel": True,
     }
     assert line.split()[2:] == [
         "skip_frozen_view_render",
@@ -61,6 +63,8 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "ppo_packed_projections",
         "ppo_tiny_attention",
         "expandable_segments",
+        "solver=world",
+        "wide_contact_kernel",
     ]
 
 
@@ -79,7 +83,7 @@ def test_optimized_is_the_same_task_otherwise():
 
 def test_unknown_lever_is_rejected():
     with pytest.raises(ValueError, match="Unknown default levers"):
-        resolve_levers(Namespace(task=STOCK), {"solver": "world"})
+        resolve_levers(Namespace(task=STOCK), {"no_such_lever": True})
 
 
 def test_textures_lever_changes_only_the_renderer_setting():

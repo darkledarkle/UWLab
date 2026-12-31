@@ -71,6 +71,8 @@ gym.register(
             "ppo_packed_projections": True,
             "ppo_tiny_attention": True,
             "expandable_segments": True,
+            "solver": "world",
+            "wide_contact_kernel": True,
         },
     },
 )
