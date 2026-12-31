@@ -52,7 +52,7 @@ gym.register(
 )
 
 # The same environment and agent, with the training entry point's speed levers on by default (see utils/levers.py).
-# None of them changes physics or the rendered image; the DINO features and the PPO update differ slightly.
+# None of them changes physics. The image, the DINO features and the PPO update differ from stock.
 gym.register(
     id="UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-Optimized-v0",
     entry_point="uwlab_tasks.manager_based.manipulation.newton_env:AssemblyNewtonEnv",
@@ -61,6 +61,7 @@ gym.register(
         **_POMDP_RGB_KWARGS,
         "default_levers": {
             "skip_frozen_view_render": True,
+            "disable_render_textures": True,
             "dino_conv_backend": "triton",
             "dino_fp16_accumulate": True,
             "ppo_packed_projections": True,

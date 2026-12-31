@@ -55,6 +55,11 @@ parser.add_argument(
     ),
 )
 parser.add_argument(
+    "--disable_render_textures",
+    action=argparse.BooleanOptionalAction,
+    help="Render both cameras without mesh textures. Faster; a few wrist-view pixels change",
+)
+parser.add_argument(
     "--dino_conv_backend",
     choices=("cudnn", "triton", "triton-gemm"),
     help=(
@@ -126,7 +131,7 @@ from uwlab_rl.rsl_rl.runner import AtomicOnPolicyRunner
 from uwlab_rl.rsl_rl.update_tf32 import ppo_tf32
 
 import uwlab_tasks  # noqa: F401
-from uwlab_tasks.manager_based.manipulation.nist.utils.levers import resolve_levers
+from uwlab_tasks.manager_based.manipulation.nist.utils.levers import apply_render_levers, resolve_levers
 from uwlab_tasks.manager_based.manipulation.nist.utils.training import rank_layout, size_collision_buffers
 
 
@@ -312,6 +317,7 @@ elif not dino_term:
 else:
     # The term swaps its encoder when it is built, before its first forward; it prints the lever's state itself.
     dino_features.params["fp16_accumulate"] = True
+apply_render_levers(cfg, args)
 print(f"SGS_COLLISION_CAPACITY triangle_pairs={size_collision_buffers(cfg)}", flush=True)
 with launch_simulation(cfg, args):
     main(cfg)

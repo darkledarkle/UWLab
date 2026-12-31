@@ -11,6 +11,7 @@ line wins over the task's default; a task without ``default_levers`` runs with e
 
 LEVERS = {
     "skip_frozen_view_render": False,
+    "disable_render_textures": False,
     "dino_conv_backend": None,
     "dino_fp16_accumulate": False,
     "ppo_packed_projections": False,
@@ -36,3 +37,16 @@ def resolve_levers(args, defaults: dict | None) -> str:
         if value and value != "cudnn":
             active.append(name if value is True else f"{name}={value}")
     return f"LEVERS_ACTIVE task={args.task} {' '.join(active) or 'none'}"
+
+
+CAMERAS = ("side_camera", "wrist_camera")
+
+
+def apply_render_levers(cfg, args) -> None:
+    """Set the levers that live in the environment config on ``cfg``, before the environment is built."""
+    if args.disable_render_textures:
+        for name in CAMERAS:
+            renderer = getattr(getattr(cfg.scene, name, None), "renderer_cfg", None)
+            if not hasattr(renderer, "enable_textures"):
+                raise ValueError(f"--disable_render_textures: {args.task} has no ray-traced camera '{name}'")
+            renderer.enable_textures = False
