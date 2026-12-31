@@ -98,12 +98,14 @@ def reset_object_pose_uniform(
     symmetry_id: str | None = None,
     xy_anchor_cfg: SceneEntityCfg | None = None,
     xy_anchor_offset: Offset | None = None,
+    height_reference_z: float = 0.0,
 ) -> None:
     """Sample a world-axis pose relative to the support position.
 
     Subtract bottom_offset to place the object flush on the support; use xyzw quaternions.
     With xy_anchor_cfg the x and y samples are world-axis offsets from that asset's root, or from xy_anchor_offset
-    on it, at its current pose; the height stays relative to the support.
+    on it, at its current pose; the height stays relative to the support. A nonzero height_reference_z
+    puts that point on the local z axis at the sampled height, accounting for the final orientation.
     """
     if isinstance(env_ids, slice):
         env_ids = torch.arange(env.num_envs, device=env.device)[env_ids]
@@ -126,6 +128,10 @@ def reset_object_pose_uniform(
     orientations = math_utils.quat_from_euler_xyz(samples[:, 3], samples[:, 4], samples[:, 5])
     if symmetry_id is not None:
         positions, orientations = sample_pose(positions, orientations, symmetry_id)
+    if height_reference_z:
+        # World Z component of the rotated local z axis (xyzw quaternion).
+        axis_z = 1.0 - 2.0 * orientations[:, :2].square().sum(dim=1)
+        positions[:, 2] -= height_reference_z * axis_z
 
     asset.write_root_pose_to_sim(torch.cat([positions, orientations], dim=-1), env_ids=env_ids)
     asset.write_root_velocity_to_sim(torch.zeros((len(env_ids), 6), device=env.device), env_ids=env_ids)
@@ -625,19 +631,11 @@ class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
         env_ids = self._seed_arm(env, env_ids)
         ee_id = self.robot.find_bodies(robot_ik_cfg.body_names)[0][0]
 
-        # Which face the peg rests on: the peg axis (z) is level and one of its cross-section axes is vertical.
-        peg_quat = wp.to_torch(self.held.data.root_quat_w)[env_ids]
-        axis_z = {k: math_utils.quat_apply(peg_quat, torch.tensor(v, device=device).expand(n, 3))[:, 2] for k, v in
-                  (("x", (1.0, 0.0, 0.0)), ("y", (0.0, 1.0, 0.0)), ("z", (0.0, 0.0, 1.0)))}  # fmt: skip
-        down_axis = (axis_z["y"].abs() > axis_z["x"].abs()).long()
-        vertical = torch.where(down_axis == 1, axis_z["y"].abs(), axis_z["x"].abs())
-        flat = (axis_z["z"].abs() < math.sin(max_flat_tilt)) & (vertical > math.cos(max_flat_tilt))
-        choice = torch.tensor(keypoint_for_down_axis, device=device)[down_axis]
+        flat, choice, grasp_height = self._pickup_geometry(
+            env, env_ids, keypoints, keypoint_for_down_axis, max_flat_tilt, rest_half_size
+        )
         self.keypoint_samples[env_ids] = choice
-        self.down_axis[env_ids] = down_axis
-
-        half_down = torch.tensor(rest_half_size, device=device)[down_axis]
-        lowest = (fingertip_depth + fingertip_margin - half_down).clamp_min(0.0)
+        lowest = (fingertip_depth + fingertip_margin - grasp_height).clamp_min(0.0)
         at_grasp = torch.rand(n, device=device) < grasp_fraction
         height = torch.maximum(math_utils.sample_uniform(0.0, max_height, (n,), device=device), lowest)
         height[at_grasp] = lowest[at_grasp]
@@ -678,6 +676,22 @@ class reset_ee_pose_for_pickup(reset_ee_pose_on_grasp_keypoint):
             flat=flat.float(), at_grasp=at_grasp.float(),
         ).items():  # fmt: skip
             self.last[key][env_ids] = value
+
+    def _pickup_geometry(self, env, env_ids, keypoints, keypoint_for_down_axis, max_flat_tilt, rest_half_size):
+        """Return eligible lying poses, grasp keypoint indices and grasp heights above their support."""
+        device, n = env.device, len(env_ids)
+        # Which face the peg rests on: the peg axis (z) is level and one of its cross-section axes is vertical.
+        peg_quat = wp.to_torch(self.held.data.root_quat_w)[env_ids]
+        axis_z = {k: math_utils.quat_apply(peg_quat, torch.tensor(v, device=device).expand(n, 3))[:, 2] for k, v in
+                  (("x", (1.0, 0.0, 0.0)), ("y", (0.0, 1.0, 0.0)), ("z", (0.0, 0.0, 1.0)))}  # fmt: skip
+        down_axis = (axis_z["y"].abs() > axis_z["x"].abs()).long()
+        vertical = torch.where(down_axis == 1, axis_z["y"].abs(), axis_z["x"].abs())
+        flat = (axis_z["z"].abs() < math.sin(max_flat_tilt)) & (vertical > math.cos(max_flat_tilt))
+        choice = torch.tensor(keypoint_for_down_axis, device=device)[down_axis]
+
+        half_down = torch.tensor(rest_half_size, device=device)[down_axis]
+        self.down_axis[env_ids] = down_axis
+        return flat, choice, half_down
 
     def _hold(
         self,
@@ -1183,7 +1197,7 @@ class reset_accumulator(ManagerTermBase):
         log["SGS/sampling_effective_cells"] = torch.exp(-torch.xlogy(probs, probs).sum())
         return {**log, **self.score.values(), **self.estimator.log_values()}
 
-    def _precollect(self, env: ManagerBasedRLEnv, reset_term: EventTermCfg) -> None:
+    def _precollect(self, env: ManagerBasedRLEnv, reset_term: EventTermCfg, record_candidates=None) -> None:
         """Fill the buffer with validated, tagged candidate states over all envs."""
         all_ids = torch.arange(env.num_envs, device=env.device)
         self.buffer.set_tag_names(reset_term.func.names)
@@ -1210,6 +1224,8 @@ class reset_accumulator(ManagerTermBase):
                 rejected[name] += torch.bincount(candidate_tags[~accepted], minlength=len(reset_term.func.names))
                 valid &= accepted
             valid_ids = all_ids[valid]
+            if record_candidates is not None:
+                record_candidates(env, candidate_tags, valid, rejected)
             if valid_ids.numel() > 0:
                 tags, keypoints = candidate_tags[valid], candidate_keypoints[valid]
                 states = get_reset_state(env, valid_ids, self.reset_assets, is_relative=True)
