@@ -40,7 +40,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "dino_fp16_accumulate": True,
         "ppo_packed_projections": True,
         "ppo_tiny_attention": True,
-        "ppo_tf32": True,
+        "ppo_tf32": False,
         "expandable_segments": True,
     }
     assert line.split()[2:] == [
@@ -51,15 +51,14 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "dino_fp16_accumulate",
         "ppo_packed_projections",
         "ppo_tiny_attention",
-        "ppo_tf32",
         "expandable_segments",
     ]
 
 
 def test_command_line_wins():
-    values, line = _resolve(OPTIMIZED, ppo_tf32=False, dino_conv_backend="cudnn")
-    assert values["ppo_tf32"] is False and values["ppo_tiny_attention"] is True
-    assert "ppo_tf32" not in line and "conv_backend" not in line
+    values, line = _resolve(OPTIMIZED, ppo_tiny_attention=False, ppo_tf32=True, dino_conv_backend="cudnn")
+    assert values["ppo_tiny_attention"] is False and values["ppo_tf32"] is True
+    assert "ppo_tiny_attention" not in line and "ppo_tf32" in line and "conv_backend" not in line
     assert _resolve(STOCK, ppo_tiny_attention=True)[0]["ppo_tiny_attention"] is True
 
 

@@ -67,7 +67,6 @@ gym.register(
             "dino_fp16_accumulate": True,
             "ppo_packed_projections": True,
             "ppo_tiny_attention": True,
-            "ppo_tf32": True,
             "expandable_segments": True,
         },
     },
