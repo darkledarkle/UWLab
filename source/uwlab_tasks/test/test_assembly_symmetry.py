@@ -29,7 +29,7 @@ s = _load("symmetry", "assembly_symmetry.py")
 
 class SymmetryTests(unittest.TestCase):
     def test_group_counts(self):
-        counts = [2, 4, 40, 2, 1, 2, 8, 1, 1, 24, 4, 1]
+        counts = [2, 1, 1, 4, 40, 2, 1, 2, 8, 1, 1, 24, 4, 1]
         self.assertEqual([len(v[0]) for v in s.SPECS.values()], counts)
         for qs, _, _ in s.SPECS.values():
             for i, q in enumerate(qs):

@@ -18,6 +18,7 @@ from .assembly_keypoints import (
     GEAR_MEDIUM_BOARD,
     GEAR_MEDIUM_BOARD_SHAFT_TIP,
     NIST_BOARD,
+    Offset,
     NUT_M16_SCREW_PITCH,
     RECTANGULAR_PEG_16MM_BOARD,
     RECTANGULAR_PEG_16MM_BOARD_ABOVE_TOP,
@@ -40,6 +41,21 @@ ROD_INSERT_PROFILE = AssemblyProfileCfg(
             ratio=(0.0, 0.0, 0.0),
             start_sampler=UniformYawCfg(),
         )
+    ]
+)
+
+# Start 10% of proposals on the measured SDF seat, 0.11 mm above the CAD floor.
+# Match the rectangular split between inserted and above-mouth starts. Withdrawn keys stay aligned.
+_KEYED_SEATED = Offset(pos=(0.0, 0.0, -0.02789))
+KEYED_PEG_PROFILE = AssemblyProfileCfg(
+    segments=[
+        IncrementalSegmentCfg(fraction=(0.0, 0.15), start_pose=_KEYED_SEATED),
+        EndPointsSegmentCfg(
+            fraction=(0.15, 0.7), start_pose=_KEYED_SEATED, end_pose=Offset()
+        ),
+        IncrementalSegmentCfg(
+            fraction=(0.7, 1.5), start_pose=Offset(pos=(0.0, 0.0, 0.001)), distance=(0.0, 0.0, 0.005),
+        ),
     ]
 )
 

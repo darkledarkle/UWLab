@@ -27,6 +27,9 @@ class AssemblySymmetryCfg(NamedTuple):
 
 ASSEMBLY_SYMMETRIES = {
     "nist_rod": AssemblySymmetryCfg(flip=True, continuous_yaw=True),
+    # Measure displacement at the tip. Both parts are inserted tip-first.
+    "nist_keyed_peg": AssemblySymmetryCfg(center=(0.0, 0.0, -0.026)),
+    "nist_plain_peg": AssemblySymmetryCfg(continuous_yaw=True, center=(0.0, 0.0, -0.026)),
     "nist_rect": AssemblySymmetryCfg(yaw_order=2, flip=True, center=(0.0, 0.0, 0.024998552165925503)),
     "nist_gear": AssemblySymmetryCfg(yaw_order=40, center=(0.02025, 0.0, 0.0)),
     "nist_bnc": AssemblySymmetryCfg(yaw_order=2),
