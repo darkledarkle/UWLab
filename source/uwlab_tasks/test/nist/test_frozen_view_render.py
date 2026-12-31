@@ -206,3 +206,44 @@ def test_half_rate_camera_is_reason_enough_to_skip():
     assert "no view is ever frozen" in fvr.unsupported_reason(env)
     term.degradation.cfg["camera_period"] = [2, 1]
     assert fvr.unsupported_reason(env) is None
+
+
+def test_only_medium_and_hard_blur_use_the_second_pass_after_config_changes():
+    from uwlab_tasks.manager_based.manipulation.nist.mdp.vision_degradation import CONFIGS
+    from uwlab_tasks.manager_based.manipulation.nist.utils.low_res_blurred_render import LowResBlurredRender
+
+    config = torch.arange(len(CONFIGS))
+    render = LowResBlurredRender(SimpleNamespace(_render_data=SimpleNamespace(width=128)), SimpleNamespace(config=config))
+    expected = torch.tensor([name in {"blur_noise_medium", "blur_noise_hard"} for name in CONFIGS])
+    assert render.size == 64 and torch.equal(render.selected(), expected)
+    config.copy_(config.flip(0))
+    assert torch.equal(render.selected(), expected.flip(0))
+
+
+def test_blur_draws_partition_live_rows_and_skip_empty_pass(monkeypatch):
+    from contextlib import nullcontext
+
+    monkeypatch.setattr(fvr.torch.cuda, "current_stream", lambda device: None)
+    monkeypatch.setattr(fvr.wp, "stream_from_torch", lambda stream: None)
+    monkeypatch.setattr(fvr.wp, "ScopedStream", lambda *args, **kwargs: nullcontext())
+    sensor = SimpleNamespace(
+        _render_data=SimpleNamespace(graph=None),
+        _renderer=SimpleNamespace(newton_sensor=SimpleNamespace(update=lambda: None)),
+        _tensor_processors=[],
+    )
+    cam = fvr._Camera(sensor, 0, torch.arange(4, dtype=torch.int32))
+    low = torch.tensor([False, True, False, True])
+    calls = []
+    cam.low_res = SimpleNamespace(
+        selected=lambda: low,
+        draw=lambda draw, rows: calls.append(("low", cam.indices.tolist(), rows.tolist())),
+    )
+    live = torch.tensor([[True], [True], [False], [False]])
+    draw = lambda data: calls.append(("full", cam.indices.tolist()))
+    cam.masked_draw(draw, live)
+    disabled = fvr.DISABLE_PRESERVE
+    assert calls == [("full", [0, disabled, disabled, disabled]), ("low", [disabled, 1, disabled, disabled], [1])]
+    calls.clear()
+    low.zero_()
+    cam.masked_draw(draw, live)
+    assert calls == [("full", [0, 1, disabled, disabled])]

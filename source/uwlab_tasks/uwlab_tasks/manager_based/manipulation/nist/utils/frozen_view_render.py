@@ -19,7 +19,7 @@ feature term, and any such raw read makes its view render in full for the rest o
 from __future__ import annotations
 
 import torch
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, nullcontext
 from functools import partial
 from typing import TYPE_CHECKING
 from unittest.mock import patch
@@ -45,6 +45,7 @@ class _Camera:
         self.indices = torch.empty_like(world_ids)
         self.warp_indices = wp.from_torch(self.indices)
         self.occlusion = None
+        self.low_res = None
         self.skip_frozen = True
         self.graph = None
         self.pending = None
@@ -61,17 +62,28 @@ class _Camera:
         stream = wp.stream_from_torch(torch.cuda.current_stream(self.indices.device))
         with wp.ScopedStream(stream, sync_enter=True, sync_exit=True):
             # Partial draws have their own graph. Full draws always use the stock graph and kernel.
-            with ExitStack() as stack:
-                stack.enter_context(patch.object(self.data, "graph", self.graph))
-                if self.skip_frozen:
-                    self.indices.copy_(torch.where(live[:, self.column], self.world_ids, DISABLE_PRESERVE))
-                    sensor = r.newton_sensor
-                    update = partial(sensor.update, world_indices=self.warp_indices)
-                    stack.enter_context(patch.object(sensor, "update", update))
-                if self.occlusion is not None:
-                    stack.enter_context(self.occlusion.draw(self))
-                result = draw(self.data)
-                self.graph = self.data.graph
+            # Without the frozen-view lever a second pass still splits the rows, but none are dropped.
+            active = live[:, self.column] if self.skip_frozen else torch.ones_like(live[:, self.column])
+            low_rows = None
+            if self.low_res is not None:
+                low = self.low_res.selected()
+                low_rows = (active & low).nonzero(as_tuple=True)[0]
+                active = active & ~low
+            selection = nullcontext()
+            if self.skip_frozen or self.low_res is not None:
+                self.indices.copy_(torch.where(active, self.world_ids, DISABLE_PRESERVE))
+                sensor = r.newton_sensor
+                selection = patch.object(sensor, "update", partial(sensor.update, world_indices=self.warp_indices))
+            with selection:
+                with patch.object(self.data, "graph", self.graph):
+                    paint = self.occlusion.draw(self) if self.occlusion is not None else nullcontext()
+                    with paint:
+                        result = draw(self.data)
+                    self.graph = self.data.graph
+                if low_rows is not None and low_rows.numel():
+                    self.indices.fill_(DISABLE_PRESERVE)
+                    self.indices[low_rows] = self.world_ids[low_rows]
+                    self.low_res.draw(draw, low_rows)
         self.pending = live
         self.masked_draws += 1
         if self.skip_frozen:
@@ -177,7 +189,7 @@ class FrozenRenderer:
 
 
 @contextmanager
-def frozen_renderer(env: ManagerBasedEnv, *, skip_occluded=False, skip_frozen=True):
+def frozen_renderer(env: ManagerBasedEnv, *, skip_occluded=False, skip_frozen=True, low_res=False):
     """Substitute a masked Warp camera only inside a live-feature consumption scope.
 
     While the feature term runs, each camera draws only the envs that are live in its column of the mask
@@ -189,12 +201,17 @@ def frozen_renderer(env: ManagerBasedEnv, *, skip_occluded=False, skip_frozen=Tr
     """
     impl = FrozenRenderer(env)
     with ExitStack() as hooks:
+        for camera in impl.cameras.values():
+            camera.skip_frozen = skip_frozen
+            if low_res:
+                from .low_res_blurred_render import LowResBlurredRender
+
+                camera.low_res = LowResBlurredRender(camera.sensor, impl.term.degradation)
         if skip_occluded:
             from .occluded_rays import OccludedRays
 
             degradation = impl.term.degradation
             for camera in impl.cameras.values():
-                camera.skip_frozen = skip_frozen
                 camera.occlusion = OccludedRays(degradation)
             original_reset = degradation.reset
 
@@ -214,7 +231,7 @@ def frozen_renderer(env: ManagerBasedEnv, *, skip_occluded=False, skip_frozen=Tr
             wp.synchronize_device(env.device)
 
 
-def unsupported_reason(env: ManagerBasedEnv, *, skip_occluded=False) -> str | None:
+def unsupported_reason(env: ManagerBasedEnv, *, skip_occluded=False, low_res=False) -> str | None:
     """Why frozen views cannot be skipped in ``env``, or None when they can."""
     terms = [
         cfg
@@ -230,14 +247,20 @@ def unsupported_reason(env: ManagerBasedEnv, *, skip_occluded=False) -> str | No
         return "the DINO feature term keeps debug images (keep_images), which reads every view in full"
     cfg = term.degradation.cfg
     intermittent = any(float(w) > 0 for name, w in cfg.get("weights", {}).items() if "intermittent" in name)
-    if not skip_occluded and not intermittent and max(cfg.get("camera_period") or [1]) == 1:
+    if not low_res and not skip_occluded and not intermittent and max(cfg.get("camera_period") or [1]) == 1:
         return "no intermittent vision config has a positive weight, so no view is ever frozen"
     for sensor_cfg in terms[0].params["sensor_cfgs"]:
         camera = env.scene.sensors[sensor_cfg.name]
         if not isinstance(getattr(camera._renderer, "newton_sensor", None), SensorCamera):
             return f"camera '{sensor_cfg.name}' is not rendered by the Newton Warp renderer"
-        if skip_occluded and getattr(camera._render_data.outputs, "color_image", None) is None:
+        if (skip_occluded or low_res) and getattr(camera._render_data.outputs, "color_image", None) is None:
             return f"camera '{sensor_cfg.name}' has no RGBA render buffer"
+        if low_res and (
+            (camera._render_data.width, camera._render_data.height) != (128, 128)
+            or camera._render_data._distortion is not None
+            or set(camera.cfg.data_types) != {"rgb"}
+        ):
+            return f"camera '{sensor_cfg.name}' requires an undistorted 128 px RGB camera for low-resolution rendering"
         if camera._tensor_processors:
             return f"camera '{sensor_cfg.name}' has tensor processors, which read every view in full"
     if env.video_recorders or env.recorder_manager.active_terms:
@@ -247,7 +270,7 @@ def unsupported_reason(env: ManagerBasedEnv, *, skip_occluded=False) -> str | No
 
 @contextmanager
 def skip_frozen_view_render(
-    env: ManagerBasedEnv, runner=None, report_interval: int = 0, *, skip_occluded=False, skip_frozen=True
+    env: ManagerBasedEnv, runner=None, report_interval: int = 0, *, skip_occluded=False, skip_frozen=True, low_res=False
 ):
     """:func:`frozen_renderer` for a training script: falls back to stock rendering and logs what it does.
 
@@ -262,7 +285,7 @@ def skip_frozen_view_render(
         runner: RSL-RL runner whose ``iteration_callbacks`` carry the periodic report, or None.
         report_interval: Iterations between reports; 0 reports only on exit.
     """
-    reason = unsupported_reason(env, skip_occluded=skip_occluded)
+    reason = unsupported_reason(env, skip_occluded=skip_occluded, low_res=low_res)
     if reason is not None:
         print(f"FROZEN_VIEW_RENDER_SKIP=false reason={reason}", flush=True)
         yield None
@@ -277,8 +300,10 @@ def skip_frozen_view_render(
             flush=True,
         )
 
-    with frozen_renderer(env, skip_occluded=skip_occluded, skip_frozen=skip_frozen) as impl:
+    with frozen_renderer(env, skip_occluded=skip_occluded, skip_frozen=skip_frozen, low_res=low_res) as impl:
         print(f"FROZEN_VIEW_RENDER_SKIP={str(skip_frozen).lower()}", flush=True)
+        if low_res:
+            print("LOW_RES_BLURRED_RENDER=true", flush=True)
         if skip_occluded:
             print("SKIP_OCCLUDED_RAYS=true", flush=True)
 

@@ -12,6 +12,7 @@ line wins over the task's default; a task without ``default_levers`` runs with e
 LEVERS = {
     "skip_frozen_view_render": False,
     "skip_occluded_rays": False,
+    "low_res_blurred_render": False,
     "disable_render_textures": False,
     "shadows_near_table_only": False,
     "side_camera_half_rate": False,
