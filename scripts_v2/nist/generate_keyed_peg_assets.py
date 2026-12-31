@@ -16,9 +16,10 @@ DEFAULT_OUTPUT = Path(__file__).resolve().parents[2] / "source/uwlab_assets/data
 ROD_RADIUS, ROD_LENGTH = 8.0, 52.0
 TIP, KEY_LENGTH, KEY_WIDTH, KEY_REACH = 6.0, 20.0, 5.0, 12.0
 FLAT_WIDTH, FLAT_LENGTH = 12.0, 18.0
-BOARD_WIDTH, BOARD_HEIGHT = 70.0, 30.0
-HOLE_RADIUS, HOLE_DEPTH = 8.07, 28.0
-SLOT_WIDTH, SLOT_DEPTH, SLOT_REACH = 5.6, 22.0, 12.4
+BOARD_WIDTH, BOARD_HEIGHT = 150.0, 30.0
+INSERT_WIDTH = 70.0  # Cook the aperture at the original SDF pitch.
+HOLE_RADIUS, HOLE_DEPTH = 8.25, 28.0
+SLOT_WIDTH, SLOT_DEPTH, SLOT_REACH = 6.0, 22.75, 12.5
 CHAMFER = 0.4  # 45 degrees, on the hole and slot mouth only
 CIRCLE_SEGMENTS = 128
 COLORS = {
@@ -117,10 +118,10 @@ def rod(keyed):
     return surface
 
 
-def board(keyed):
+def board(keyed, width=BOARD_WIDTH):
     directions = polar_directions()
     surface = Surface(directions)
-    outer = BOARD_WIDTH / (2 * np.max(abs(directions), axis=1))
+    outer = width / (2 * np.max(abs(directions), axis=1))
     core = np.full(len(directions), HOLE_RADIUS)
     mouth = core + CHAMFER
     if keyed:
@@ -156,7 +157,24 @@ def write_mesh(stage, path, vertices, faces):
     return mesh
 
 
-def write_asset(path, surface, is_rod):
+def board_frame(stage):
+    """Four solid slabs meet the central insert at its vertical outer faces."""
+    span = (BOARD_WIDTH - INSERT_WIDTH) / 2
+    offset = (BOARD_WIDTH + INSERT_WIDTH) / 4
+    for sign, suffix in ((-1, "minus"), (1, "plus")):
+        for axis, centre, size in (
+            ("x", (sign * offset, 0), (span, BOARD_WIDTH)),
+            ("y", (0, sign * offset), (INSERT_WIDTH, span)),
+        ):
+            box = UsdGeom.Cube.Define(stage, f"/Asset/collisions/{axis}_{suffix}")
+            box.CreateSizeAttr(1.0)
+            box.AddTranslateOp().Set(Gf.Vec3d(*centre, -BOARD_HEIGHT / 2) * 0.001)
+            box.AddScaleOp().Set(Gf.Vec3f(*size, BOARD_HEIGHT) * 0.001)
+            box.CreateVisibilityAttr(UsdGeom.Tokens.invisible)
+            UsdPhysics.CollisionAPI.Apply(box.GetPrim())
+
+
+def write_asset(path, surface, is_rod, collision_surface=None):
     stage = Usd.Stage.CreateNew(str(path))
     UsdGeom.SetStageMetersPerUnit(stage, 1.0)
     UsdGeom.SetStageUpAxis(stage, UsdGeom.Tokens.z)
@@ -179,8 +197,12 @@ def write_asset(path, surface, is_rod):
         material.CreateSurfaceOutput().ConnectToSource(shader.ConnectableAPI(), "surface")
         UsdShade.MaterialBindingAPI.Apply(mesh.GetPrim()).Bind(material)
 
-    # Use the whole closed solid for the NIST mesh-to-SDF cook. A convex hull
-    # would cap the hole and fill in the grip flats' lower shoulders.
+    # The board uses a separate small closed insert to preserve the SDF pitch.
+    # The full-width visual surface has no seam at the insert boundary.
+    if not is_rod:
+        board_frame(stage)
+        vertices = np.asarray(collision_surface.vertices, dtype=np.float32) * np.float32(0.001)
+        faces = np.asarray(collision_surface.faces, dtype=np.int32)
     mesh = write_mesh(stage, "/Asset/collisions/solid", vertices, faces)
     mesh.CreateVisibilityAttr(UsdGeom.Tokens.invisible)
     collider = mesh.GetPrim()
@@ -198,7 +220,7 @@ def main():
     for keyed, suffix in ((True, "keyed"), (False, "plain")):
         for shape in (rod, board):
             path = args.output / f"{shape.__name__}_{suffix}.usda"
-            write_asset(path, shape(keyed), shape is rod)
+            write_asset(path, shape(keyed), shape is rod, board(keyed, INSERT_WIDTH) if shape is board else None)
             print(path)
 
 
