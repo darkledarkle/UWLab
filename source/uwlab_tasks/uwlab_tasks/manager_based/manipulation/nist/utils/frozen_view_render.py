@@ -44,6 +44,8 @@ class _Camera:
         self.world_ids = world_ids
         self.indices = torch.empty_like(world_ids)
         self.warp_indices = wp.from_torch(self.indices)
+        self.occlusion = None
+        self.skip_frozen = True
         self.graph = None
         self.pending = None
         self.masked_draws = 0
@@ -58,16 +60,22 @@ class _Camera:
         r = self.sensor._renderer
         stream = wp.stream_from_torch(torch.cuda.current_stream(self.indices.device))
         with wp.ScopedStream(stream, sync_enter=True, sync_exit=True):
-            self.indices.copy_(torch.where(live[:, self.column], self.world_ids, DISABLE_PRESERVE))
-            # The masked draw records its own CUDA graph, so the stock graph stays valid for full frames.
-            with patch.object(self.data, "graph", self.graph):
-                sensor = r.newton_sensor
-                with patch.object(sensor, "update", partial(sensor.update, world_indices=self.warp_indices)):
-                    result = draw(self.data)
+            # Partial draws have their own graph. Full draws always use the stock graph and kernel.
+            with ExitStack() as stack:
+                stack.enter_context(patch.object(self.data, "graph", self.graph))
+                if self.skip_frozen:
+                    self.indices.copy_(torch.where(live[:, self.column], self.world_ids, DISABLE_PRESERVE))
+                    sensor = r.newton_sensor
+                    update = partial(sensor.update, world_indices=self.warp_indices)
+                    stack.enter_context(patch.object(sensor, "update", update))
+                if self.occlusion is not None:
+                    stack.enter_context(self.occlusion.draw(self))
+                result = draw(self.data)
                 self.graph = self.data.graph
         self.pending = live
         self.masked_draws += 1
-        self.skipped_rows += live.shape[0] - live[:, self.column].sum()
+        if self.skip_frozen:
+            self.skipped_rows += live.shape[0] - live[:, self.column].sum()
         return result
 
 
@@ -169,7 +177,7 @@ class FrozenRenderer:
 
 
 @contextmanager
-def frozen_renderer(env: ManagerBasedEnv):
+def frozen_renderer(env: ManagerBasedEnv, *, skip_occluded=False, skip_frozen=True):
     """Substitute a masked Warp camera only inside a live-feature consumption scope.
 
     While the feature term runs, each camera draws only the envs that are live in its column of the mask
@@ -181,6 +189,22 @@ def frozen_renderer(env: ManagerBasedEnv):
     """
     impl = FrozenRenderer(env)
     with ExitStack() as hooks:
+        if skip_occluded:
+            from .occluded_rays import OccludedRays
+
+            degradation = impl.term.degradation
+            for camera in impl.cameras.values():
+                camera.skip_frozen = skip_frozen
+                camera.occlusion = OccludedRays(degradation)
+            original_reset = degradation.reset
+
+            def reset(ids):
+                original_reset(ids)
+                for camera in impl.cameras.values():
+                    if not camera.raw_reader and ids.numel():
+                        camera.occlusion.reset(ids)
+
+            hooks.enter_context(patch.object(degradation, "reset", reset))
         impl.install(hooks)
         try:
             yield impl
@@ -190,7 +214,7 @@ def frozen_renderer(env: ManagerBasedEnv):
             wp.synchronize_device(env.device)
 
 
-def unsupported_reason(env: ManagerBasedEnv) -> str | None:
+def unsupported_reason(env: ManagerBasedEnv, *, skip_occluded=False) -> str | None:
     """Why frozen views cannot be skipped in ``env``, or None when they can."""
     terms = [
         cfg
@@ -206,12 +230,14 @@ def unsupported_reason(env: ManagerBasedEnv) -> str | None:
         return "the DINO feature term keeps debug images (keep_images), which reads every view in full"
     cfg = term.degradation.cfg
     intermittent = any(float(w) > 0 for name, w in cfg.get("weights", {}).items() if "intermittent" in name)
-    if not intermittent and max(cfg.get("camera_period") or [1]) == 1:
+    if not skip_occluded and not intermittent and max(cfg.get("camera_period") or [1]) == 1:
         return "no intermittent vision config has a positive weight, so no view is ever frozen"
     for sensor_cfg in terms[0].params["sensor_cfgs"]:
         camera = env.scene.sensors[sensor_cfg.name]
         if not isinstance(getattr(camera._renderer, "newton_sensor", None), SensorCamera):
             return f"camera '{sensor_cfg.name}' is not rendered by the Newton Warp renderer"
+        if skip_occluded and getattr(camera._render_data.outputs, "color_image", None) is None:
+            return f"camera '{sensor_cfg.name}' has no RGBA render buffer"
         if camera._tensor_processors:
             return f"camera '{sensor_cfg.name}' has tensor processors, which read every view in full"
     if env.video_recorders or env.recorder_manager.active_terms:
@@ -220,7 +246,9 @@ def unsupported_reason(env: ManagerBasedEnv) -> str | None:
 
 
 @contextmanager
-def skip_frozen_view_render(env: ManagerBasedEnv, runner=None, report_interval: int = 0):
+def skip_frozen_view_render(
+    env: ManagerBasedEnv, runner=None, report_interval: int = 0, *, skip_occluded=False, skip_frozen=True
+):
     """:func:`frozen_renderer` for a training script: falls back to stock rendering and logs what it does.
 
     Prints ``FROZEN_VIEW_RENDER_SKIP=true`` when the masked renderer is installed, or ``=false reason=...`` and
@@ -234,7 +262,7 @@ def skip_frozen_view_render(env: ManagerBasedEnv, runner=None, report_interval: 
         runner: RSL-RL runner whose ``iteration_callbacks`` carry the periodic report, or None.
         report_interval: Iterations between reports; 0 reports only on exit.
     """
-    reason = unsupported_reason(env)
+    reason = unsupported_reason(env, skip_occluded=skip_occluded)
     if reason is not None:
         print(f"FROZEN_VIEW_RENDER_SKIP=false reason={reason}", flush=True)
         yield None
@@ -249,8 +277,10 @@ def skip_frozen_view_render(env: ManagerBasedEnv, runner=None, report_interval: 
             flush=True,
         )
 
-    with frozen_renderer(env) as impl:
-        print("FROZEN_VIEW_RENDER_SKIP=true", flush=True)
+    with frozen_renderer(env, skip_occluded=skip_occluded, skip_frozen=skip_frozen) as impl:
+        print(f"FROZEN_VIEW_RENDER_SKIP={str(skip_frozen).lower()}", flush=True)
+        if skip_occluded:
+            print("SKIP_OCCLUDED_RAYS=true", flush=True)
 
         def callback(_, iteration, *args):
             if iteration % report_interval == 0:
