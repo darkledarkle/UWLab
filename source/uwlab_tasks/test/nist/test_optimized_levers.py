@@ -48,8 +48,8 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "ppo_tiny_attention": True,
         "ppo_tf32": False,
         "expandable_segments": True,
-        "solver": "stock",
-        "wide_contact_kernel": False,
+        "solver": "world",
+        "wide_contact_kernel": True,
     }
     assert line.split()[2:] == [
         "skip_frozen_view_render",
@@ -63,6 +63,8 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "ppo_packed_projections",
         "ppo_tiny_attention",
         "expandable_segments",
+        "solver=world",
+        "wide_contact_kernel",
     ]
 
 
