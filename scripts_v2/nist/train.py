@@ -60,6 +60,14 @@ parser.add_argument(
     help="Render both cameras without mesh textures. Faster; a few wrist-view pixels change",
 )
 parser.add_argument(
+    "--shadows_near_table_only",
+    action=argparse.BooleanOptionalAction,
+    help=(
+        "Trace shadow rays only for surfaces up to 3 cm above the table mat. Everything still casts; higher surfaces"
+        " (arm, gripper, a lifted peg) are lit unshadowed. Changes what the policy sees"
+    ),
+)
+parser.add_argument(
     "--side_camera_half_rate",
     action=argparse.BooleanOptionalAction,
     help=(
@@ -140,6 +148,7 @@ from uwlab_rl.rsl_rl.update_tf32 import ppo_tf32
 
 import uwlab_tasks  # noqa: F401
 from uwlab_tasks.manager_based.manipulation.nist.utils.levers import apply_render_levers, resolve_levers
+from uwlab_tasks.manager_based.manipulation.nist.utils.table_shadows import shadows_near_table_only
 from uwlab_tasks.manager_based.manipulation.nist.utils.training import rank_layout, size_collision_buffers
 
 
@@ -260,6 +269,7 @@ def main(cfg):
         remaining = args.max_iterations - done
         if remaining > 0:
             with ExitStack() as levers:
+                levers.enter_context(shadows_near_table_only(env.unwrapped, enabled=args.shadows_near_table_only))
                 if args.skip_frozen_view_render:
                     # Installed only here: bank collection and the resets above read the cameras in full.
                     from uwlab_tasks.manager_based.manipulation.nist.utils.frozen_view_render import (
