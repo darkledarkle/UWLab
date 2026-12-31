@@ -102,6 +102,15 @@ parser.add_argument(
         " small files; keep them out of an output directory that is synced or uploaded."
     ),
 )
+parser.add_argument(
+    "--expandable_segments",
+    action=argparse.BooleanOptionalAction,
+    help=(
+        "Set PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True before the first CUDA allocation (unless the variable is"
+        " already set). Does not change any value; cuts allocator fragmentation, so a 24 GB card fits more"
+        " environments"
+    ),
+)
 add_launcher_args(parser)
 args = parser.parse_args()
 
@@ -274,6 +283,9 @@ if args.max_iterations < 1 or args.save_interval < 1:
     raise ValueError("Iterations and save interval must be positive")
 # Flags left unset take the task's registered default (the -Optimized tasks register their levers), else stock.
 print(resolve_levers(args, gym.spec(args.task).kwargs.get("default_levers")), flush=True)
+if args.expandable_segments:
+    # The allocator reads this at its first CUDA allocation, which is still ahead.
+    os.environ.setdefault("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True")
 if int(os.environ.get("WORLD_SIZE", "1")) > 1:
     args.device = f"cuda:{int(os.environ['LOCAL_RANK'])}"
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
