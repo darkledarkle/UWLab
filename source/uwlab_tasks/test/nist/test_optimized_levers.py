@@ -35,6 +35,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     assert values == {
         "skip_frozen_view_render": True,
         "disable_render_textures": True,
+        "shadows_near_table_only": True,
         "side_camera_half_rate": True,
         "dino_conv_backend": "triton",
         "dino_fp16_accumulate": True,
@@ -46,6 +47,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     assert line.split()[2:] == [
         "skip_frozen_view_render",
         "disable_render_textures",
+        "shadows_near_table_only",
         "side_camera_half_rate",
         "dino_conv_backend=triton",
         "dino_fp16_accumulate",
