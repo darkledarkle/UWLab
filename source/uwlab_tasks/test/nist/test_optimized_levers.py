@@ -12,7 +12,7 @@ import gymnasium as gym
 import pytest
 
 import uwlab_tasks  # noqa: F401
-from uwlab_tasks.manager_based.manipulation.nist.utils.levers import LEVERS, resolve_levers
+from uwlab_tasks.manager_based.manipulation.nist.utils.levers import LEVERS, apply_render_levers, resolve_levers
 
 STOCK = "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-v0"
 OPTIMIZED = "UW-Rectangular-Peg-Insert-Ur7e-Pomdp-RGB-Optimized-v0"
@@ -34,6 +34,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     values, line = _resolve(OPTIMIZED)
     assert values == {
         "skip_frozen_view_render": True,
+        "disable_render_textures": True,
         "dino_conv_backend": "triton",
         "dino_fp16_accumulate": True,
         "ppo_packed_projections": True,
@@ -43,6 +44,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     }
     assert line.split()[2:] == [
         "skip_frozen_view_render",
+        "disable_render_textures",
         "dino_conv_backend=triton",
         "dino_fp16_accumulate",
         "ppo_packed_projections",
@@ -68,3 +70,14 @@ def test_optimized_is_the_same_task_otherwise():
 def test_unknown_lever_is_rejected():
     with pytest.raises(ValueError, match="Unknown default levers"):
         resolve_levers(Namespace(task=STOCK), {"solver": "world"})
+
+
+def test_textures_lever_changes_only_the_renderer_setting():
+    camera = lambda: Namespace(renderer_cfg=Namespace(enable_textures=True, enable_shadows=True))  # noqa: E731
+    cfg = Namespace(scene=Namespace(side_camera=camera(), wrist_camera=camera()))
+    apply_render_levers(cfg, Namespace(task=OPTIMIZED, disable_render_textures=False))
+    assert cfg.scene.side_camera.renderer_cfg.enable_textures
+    apply_render_levers(cfg, Namespace(task=OPTIMIZED, disable_render_textures=True))
+    for name in ("side_camera", "wrist_camera"):
+        renderer = getattr(cfg.scene, name).renderer_cfg
+        assert not renderer.enable_textures and renderer.enable_shadows
