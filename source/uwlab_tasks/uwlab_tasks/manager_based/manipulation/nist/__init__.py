@@ -62,6 +62,7 @@ gym.register(
         "default_levers": {
             "skip_frozen_view_render": True,
             "skip_occluded_rays": True,
+            "low_res_blurred_render": True,
             "disable_render_textures": True,
             "shadows_near_table_only": True,
             "side_camera_half_rate": True,

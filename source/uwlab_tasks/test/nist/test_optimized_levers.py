@@ -38,6 +38,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     assert values == {
         "skip_frozen_view_render": True,
         "skip_occluded_rays": True,
+        "low_res_blurred_render": True,
         "disable_render_textures": True,
         "shadows_near_table_only": True,
         "side_camera_half_rate": True,
@@ -51,6 +52,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     assert line.split()[2:] == [
         "skip_frozen_view_render",
         "skip_occluded_rays",
+        "low_res_blurred_render",
         "disable_render_textures",
         "shadows_near_table_only",
         "side_camera_half_rate",
@@ -95,6 +97,12 @@ def test_occluded_ray_flag_and_help():
     train = Path(__file__).resolve().parents[4] / "scripts_v2/nist/train.py"
     help_text = subprocess.check_output([sys.executable, str(train), "--help"], text=True)
     assert "--skip_occluded_rays" in help_text and "--no-skip_occluded_rays" in help_text
+    assert "--low_res_blurred_render" in help_text and "--no-low_res_blurred_render" in help_text
     assert "occlusion paint" in " ".join(help_text.split())
     assert _resolve(OPTIMIZED, skip_occluded_rays=False)[0]["skip_occluded_rays"] is False
     assert _resolve(STOCK, skip_occluded_rays=True)[0]["skip_occluded_rays"] is True
+
+
+def test_low_res_blur_overrides():
+    assert _resolve(OPTIMIZED, low_res_blurred_render=False)[0]["low_res_blurred_render"] is False
+    assert _resolve(STOCK, low_res_blurred_render=True)[0]["low_res_blurred_render"] is True
