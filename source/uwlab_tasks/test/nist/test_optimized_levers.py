@@ -5,7 +5,10 @@
 
 """CPU checks of which speed levers the RGB task and its -Optimized copy turn on."""
 
+import subprocess
+import sys
 from argparse import Namespace
+from pathlib import Path
 
 import gymnasium as gym
 
@@ -34,6 +37,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     values, line = _resolve(OPTIMIZED)
     assert values == {
         "skip_frozen_view_render": True,
+        "skip_occluded_rays": True,
         "disable_render_textures": True,
         "shadows_near_table_only": True,
         "side_camera_half_rate": True,
@@ -46,6 +50,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     }
     assert line.split()[2:] == [
         "skip_frozen_view_render",
+        "skip_occluded_rays",
         "disable_render_textures",
         "shadows_near_table_only",
         "side_camera_half_rate",
@@ -84,3 +89,12 @@ def test_textures_lever_changes_only_the_renderer_setting():
     for name in ("side_camera", "wrist_camera"):
         renderer = getattr(cfg.scene, name).renderer_cfg
         assert not renderer.enable_textures and renderer.enable_shadows
+
+
+def test_occluded_ray_flag_and_help():
+    train = Path(__file__).resolve().parents[4] / "scripts_v2/nist/train.py"
+    help_text = subprocess.check_output([sys.executable, str(train), "--help"], text=True)
+    assert "--skip_occluded_rays" in help_text and "--no-skip_occluded_rays" in help_text
+    assert "occlusion paint" in " ".join(help_text.split())
+    assert _resolve(OPTIMIZED, skip_occluded_rays=False)[0]["skip_occluded_rays"] is False
+    assert _resolve(STOCK, skip_occluded_rays=True)[0]["skip_occluded_rays"] is True

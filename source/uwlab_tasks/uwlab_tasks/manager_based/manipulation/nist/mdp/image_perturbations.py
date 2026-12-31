@@ -101,10 +101,15 @@ def occlusion_layout(
     return owner >= 0, paint.reshape(n, mask_size, mask_size, 3).permute(0, 3, 1, 2)
 
 
+def occlusion_covered(mask: torch.Tensor, size) -> torch.Tensor:
+    """Pixels replaced by occlusion paint, in render coordinates."""
+    return F.interpolate(mask[:, None].float(), size=size, mode="nearest") > 0.5
+
+
 def apply_occlusion(image: torch.Tensor, mask: torch.Tensor, paint: torch.Tensor) -> torch.Tensor:
     """Paste an :func:`occlusion_layout` onto ``(N, 3, H, W)`` images."""
     size = image.shape[-2:]
-    covered = F.interpolate(mask[:, None].to(image.dtype), size=size, mode="nearest") > 0.5
+    covered = occlusion_covered(mask, size)
     return torch.where(covered, F.interpolate(paint.to(image.dtype), size=size, mode="nearest"), image)
 
 

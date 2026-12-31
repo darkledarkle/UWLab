@@ -55,6 +55,11 @@ parser.add_argument(
     ),
 )
 parser.add_argument(
+    "--skip_occluded_rays",
+    action=argparse.BooleanOptionalAction,
+    help="Skip Newton Warp camera rays for pixels replaced by episode occlusion paint before DINO encoding",
+)
+parser.add_argument(
     "--disable_render_textures",
     action=argparse.BooleanOptionalAction,
     help="Render both cameras without mesh textures. Faster; a few wrist-view pixels change",
@@ -270,14 +275,20 @@ def main(cfg):
         if remaining > 0:
             with ExitStack() as levers:
                 levers.enter_context(shadows_near_table_only(env.unwrapped, enabled=args.shadows_near_table_only))
-                if args.skip_frozen_view_render:
+                if args.skip_frozen_view_render or args.skip_occluded_rays:
                     # Installed only here: bank collection and the resets above read the cameras in full.
                     from uwlab_tasks.manager_based.manipulation.nist.utils.frozen_view_render import (
                         skip_frozen_view_render,
                     )
 
                     levers.enter_context(
-                        skip_frozen_view_render(env.unwrapped, runner, report_interval=agent.save_interval)
+                        skip_frozen_view_render(
+                            env.unwrapped,
+                            runner,
+                            report_interval=agent.save_interval,
+                            skip_occluded=args.skip_occluded_rays,
+                            skip_frozen=args.skip_frozen_view_render,
+                        )
                     )
                 # Each prints its state; a lever that is off leaves the algorithm untouched.
                 levers.enter_context(
