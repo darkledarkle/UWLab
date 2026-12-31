@@ -16,6 +16,7 @@ LEVERS = {
     "ppo_packed_projections": False,
     "ppo_tiny_attention": False,
     "ppo_tf32": False,
+    "expandable_segments": False,
 }
 """Every lever's flag name and its value when neither the command line nor the task sets it."""
 

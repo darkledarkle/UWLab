@@ -39,6 +39,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "ppo_packed_projections": True,
         "ppo_tiny_attention": True,
         "ppo_tf32": True,
+        "expandable_segments": True,
     }
     assert line.split()[2:] == [
         "skip_frozen_view_render",
@@ -47,6 +48,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "ppo_packed_projections",
         "ppo_tiny_attention",
         "ppo_tf32",
+        "expandable_segments",
     ]
 
 
