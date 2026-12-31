@@ -49,6 +49,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
         "ppo_tf32": False,
         "expandable_segments": True,
         "solver": "stock",
+        "wide_contact_kernel": False,
     }
     assert line.split()[2:] == [
         "skip_frozen_view_render",

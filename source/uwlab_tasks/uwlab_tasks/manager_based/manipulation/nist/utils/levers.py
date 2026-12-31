@@ -23,6 +23,7 @@ LEVERS = {
     "ppo_tf32": False,
     "expandable_segments": False,
     "solver": "stock",
+    "wide_contact_kernel": False,
 }
 """Every lever's flag name and its value when neither the command line nor the task sets it."""
 
