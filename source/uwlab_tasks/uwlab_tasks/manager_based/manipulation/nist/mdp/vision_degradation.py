@@ -36,6 +36,12 @@ class VisionDegradation:
       its last frame. The first frame of an episode is always live. With ``never_return_prob`` one camera freezes at
       a random time and stays frozen.
 
+    ``camera_period`` (one value per camera, default all 1) renders a camera only every that many steps of an episode,
+    in every config: on the other steps it counts as frozen, so its features and hand pose are held. Environments are
+    spread over the period, and the first frame of an episode is always live. The intermittent schedules run as
+    before; a camera is live only when both allow it, so it may return from a frozen stretch up to
+    ``period - 1`` steps later.
+
     :meth:`reset` draws each environment's config by the cfg weights, unless a reset sampler chooses the configs
     with :meth:`assign`. From its first call on, every reset must follow an assignment for the same environments.
     """
@@ -43,6 +49,10 @@ class VisionDegradation:
     def __init__(self, cfg: dict, num_envs: int, cameras: int, device: str, step_dt: float, episode_s: float):
         self.cfg, self.n, self.cameras, self.device, self.dt = cfg, num_envs, cameras, device, step_dt
         self.episode_steps = int(round(episode_s / step_dt))
+        period = cfg.get("camera_period") or [1] * cameras
+        if len(period) != cameras or min(period) < 1:
+            raise ValueError(f"camera_period needs one value of at least 1 per camera, not {period}")
+        self.period = torch.tensor(period, device=device, dtype=torch.long)
         weights = [float(cfg.get("weights", {}).get(name, 0.0)) for name in CONFIGS]
         self.weights = torch.tensor(weights, device=device)
         z = lambda *shape, dtype=torch.float32: torch.zeros(num_envs, *shape, device=device, dtype=dtype)  # noqa: E731
@@ -167,7 +177,9 @@ class VisionDegradation:
         self.timer = torch.where(due | start, stretch.round().long().clamp_min(1), self.timer)
         self.frozen |= self.step[:, None] >= self.never_step
         self.frozen &= ~first[:, None]
-        live = ~self.frozen
+        # A camera on a longer period is live on every period-th step (envs staggered) and on the first step.
+        due = (torch.arange(self.n, device=self.device) + self.step)[:, None] % self.period == 0
+        live = ~self.frozen & (due | first[:, None])
         self.snapshot = torch.where(live[..., None], pose[:, None], self.snapshot)
         self.step += 1
         return live

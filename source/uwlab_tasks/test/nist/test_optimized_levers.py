@@ -35,6 +35,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     assert values == {
         "skip_frozen_view_render": True,
         "disable_render_textures": True,
+        "side_camera_half_rate": True,
         "dino_conv_backend": "triton",
         "dino_fp16_accumulate": True,
         "ppo_packed_projections": True,
@@ -45,6 +46,7 @@ def test_optimized_task_turns_on_exactly_its_levers():
     assert line.split()[2:] == [
         "skip_frozen_view_render",
         "disable_render_textures",
+        "side_camera_half_rate",
         "dino_conv_backend=triton",
         "dino_fp16_accumulate",
         "ppo_packed_projections",
@@ -75,9 +77,9 @@ def test_unknown_lever_is_rejected():
 def test_textures_lever_changes_only_the_renderer_setting():
     camera = lambda: Namespace(renderer_cfg=Namespace(enable_textures=True, enable_shadows=True))  # noqa: E731
     cfg = Namespace(scene=Namespace(side_camera=camera(), wrist_camera=camera()))
-    apply_render_levers(cfg, Namespace(task=OPTIMIZED, disable_render_textures=False))
+    apply_render_levers(cfg, Namespace(task=OPTIMIZED, disable_render_textures=False, side_camera_half_rate=False))
     assert cfg.scene.side_camera.renderer_cfg.enable_textures
-    apply_render_levers(cfg, Namespace(task=OPTIMIZED, disable_render_textures=True))
+    apply_render_levers(cfg, Namespace(task=OPTIMIZED, disable_render_textures=True, side_camera_half_rate=False))
     for name in ("side_camera", "wrist_camera"):
         renderer = getattr(cfg.scene, name).renderer_cfg
         assert not renderer.enable_textures and renderer.enable_shadows

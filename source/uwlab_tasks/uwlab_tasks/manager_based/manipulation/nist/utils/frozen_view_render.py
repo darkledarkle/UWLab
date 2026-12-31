@@ -204,7 +204,9 @@ def unsupported_reason(env: ManagerBasedEnv) -> str | None:
         return "the DINO feature term has no vision degradation, so no view is ever frozen"
     if term.debug_images is not None:
         return "the DINO feature term keeps debug images (keep_images), which reads every view in full"
-    if not any(float(w) > 0 for name, w in term.degradation.cfg.get("weights", {}).items() if "intermittent" in name):
+    cfg = term.degradation.cfg
+    intermittent = any(float(w) > 0 for name, w in cfg.get("weights", {}).items() if "intermittent" in name)
+    if not intermittent and max(cfg.get("camera_period") or [1]) == 1:
         return "no intermittent vision config has a positive weight, so no view is ever frozen"
     for sensor_cfg in terms[0].params["sensor_cfgs"]:
         camera = env.scene.sensors[sensor_cfg.name]
