@@ -62,6 +62,7 @@ gym.register(
         "default_levers": {
             "skip_frozen_view_render": True,
             "disable_render_textures": True,
+            "side_camera_half_rate": True,
             "dino_conv_backend": "triton",
             "dino_fp16_accumulate": True,
             "ppo_packed_projections": True,

@@ -60,6 +60,14 @@ parser.add_argument(
     help="Render both cameras without mesh textures. Faster; a few wrist-view pixels change",
 )
 parser.add_argument(
+    "--side_camera_half_rate",
+    action=argparse.BooleanOptionalAction,
+    help=(
+        "Render and encode the side camera every other step; in between the policy gets the previous side frame,"
+        " with the hand pose of that frame. The wrist camera runs every step. Changes what the policy sees"
+    ),
+)
+parser.add_argument(
     "--dino_conv_backend",
     choices=("cudnn", "triton", "triton-gemm"),
     help=(

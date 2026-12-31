@@ -199,3 +199,10 @@ def test_training_scope_reports_masked_draws_on_exit_and_at_the_interval(masked,
     assert lines[0] == "FROZEN_VIEW_RENDER_SKIP=true"
     assert [line.split()[0] for line in lines[1:]] == [f"FROZEN_VIEW_MASKED_DRAWS={n}" for n in (2, 6, 6)]
     assert lines[1].endswith("iteration=0") and lines[2].endswith("iteration=2")
+
+
+def test_half_rate_camera_is_reason_enough_to_skip():
+    env, term, _ = _env(weights={"clean": 1.0})
+    assert "no view is ever frozen" in fvr.unsupported_reason(env)
+    term.degradation.cfg["camera_period"] = [2, 1]
+    assert fvr.unsupported_reason(env) is None

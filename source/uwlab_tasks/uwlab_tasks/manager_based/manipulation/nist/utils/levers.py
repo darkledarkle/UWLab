@@ -12,6 +12,7 @@ line wins over the task's default; a task without ``default_levers`` runs with e
 LEVERS = {
     "skip_frozen_view_render": False,
     "disable_render_textures": False,
+    "side_camera_half_rate": False,
     "dino_conv_backend": None,
     "dino_fp16_accumulate": False,
     "ppo_packed_projections": False,
@@ -50,3 +51,10 @@ def apply_render_levers(cfg, args) -> None:
             if not hasattr(renderer, "enable_textures"):
                 raise ValueError(f"--disable_render_textures: {args.task} has no ray-traced camera '{name}'")
             renderer.enable_textures = False
+    if args.side_camera_half_rate:
+        features = getattr(getattr(cfg.observations, "dino", None), "features", None)
+        degradation = features.params.get("degradation") if features else None
+        if not degradation:
+            raise ValueError(f"--side_camera_half_rate: {args.task} has no vision degradation to hold frames with")
+        period = [2 if sensor.name == "side_camera" else 1 for sensor in features.params["sensor_cfgs"]]
+        features.params["degradation"] = {**degradation, "camera_period": period}
