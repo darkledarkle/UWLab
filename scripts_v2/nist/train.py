@@ -30,6 +30,10 @@ parser.add_argument("--num_mini_batches", type=int, help="PPO minibatches per ep
 parser.add_argument(
     "--vision_configs", help="Comma-separated vision degradation configs to sample with equal weight (default: all)"
 )
+parser.add_argument(
+    "--average_wrist_wrench", action="store_true",
+    help="Use the mean compensated flange wrench over the policy step on the peg POMDP tasks",
+)
 parser.add_argument("--buffer_size", type=int, default=32768)
 parser.add_argument(
     "--sgs_estimator", choices=("table", "gist"), help="Reset sampler's success estimator (default: the task's)"
@@ -330,6 +334,12 @@ if int(os.environ.get("WORLD_SIZE", "1")) > 1:
     args.device = f"cuda:{int(os.environ['LOCAL_RANK'])}"
     torch.cuda.set_device(int(os.environ["LOCAL_RANK"]))
 cfg = parse_env_cfg(args.task, device=args.device, num_envs=args.num_envs)
+if args.average_wrist_wrench:
+    if not hasattr(cfg, "average_wrist_wrench"):
+        raise ValueError(f"--average_wrist_wrench is unavailable on {args.task}")
+    cfg.average_wrist_wrench = True
+if hasattr(cfg, "average_wrist_wrench"):
+    print(f"AVERAGE_WRIST_WRENCH={cfg.average_wrist_wrench}", flush=True)
 if args.vision_configs:
     degradation = cfg.observations.dino.features.params["degradation"]
     chosen = args.vision_configs.split(",")

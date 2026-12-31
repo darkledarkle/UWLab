@@ -156,10 +156,17 @@ class wrist_ft_model(ManagerTermBase):
         # One wrench computation per sensing joint, shared by the force and torque terms of every group.
         compensate = bool(p.get("remove_payload_gravity", True))
         sources = env.__dict__.setdefault("_wrist_wrench_sources", {})
-        self.source: WristWrench = sources.setdefault((id(sensor), joint, compensate), None) or WristWrench(
-            env, sensor, joint, compensate
-        )
-        sources[(id(sensor), joint, compensate)] = self.source
+        key = (id(sensor), joint, compensate)
+        if key not in sources:
+            if getattr(env.cfg, "average_wrist_wrench", False):
+                from .averaged_wrist import AveragedWristWrench
+
+                source = AveragedWristWrench(env, sensor, joint, compensate)
+                env._averaged_wrist_sources.append(source)
+            else:
+                source = WristWrench(env, sensor, joint, compensate)
+            sources[key] = source
+        self.source: WristWrench = sources[key]
         n, dev = env.num_envs, env.device
         self._tare = torch.zeros(n, 3, device=dev)
         self._needs_tare = torch.ones(n, dtype=torch.bool, device=dev)

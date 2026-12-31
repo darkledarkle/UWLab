@@ -334,6 +334,8 @@ class RectangularPeg16PomdpEventsCfg(RectangularPeg16EventsCfg):
 class NISTRectangularPeg16PomdpEnvCfg(NISTRectangularPeg16RelOSCSim2RealEnvCfg):
     """Published rectangular-peg recipe at full gravity with pre-shaped grasps."""
 
+    # Integrate the compensated flange wrench before applying policy-rate noise and tare.
+    average_wrist_wrench: bool = False
     events: RectangularPeg16PomdpEventsCfg = RectangularPeg16PomdpEventsCfg()
     observations: PomdpObservationsCfg = PomdpObservationsCfg()
 
